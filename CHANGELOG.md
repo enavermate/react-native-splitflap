@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.6.0](https://github.com/enavermate/react-native-splitflap/compare/v0.5.3...v0.6.0) — 2026-12-25
+
+### Added
+
+- `SplitflapText`: a plain `<Text>` with a board over it only while it changes, for screens with many
+  words. The new text takes its room at once, so its neighbours never move, and every
+  letter turns in its own place: nothing shifts when the turn starts or ends. It wraps like a `<Text>`;
+  a new text that takes several lines changes at once
+- `startingText`: the text the first show turns from, instead of an empty board; `textAlign` in
+  `style` says where a text of another width is held
+- `loadingWords` and `loadingWordMs`: your own words while `loading`, each turning into the next, and
+  the pace of the loading words
+- `maxTotalStagger`: a long change takes a shorter `stagger`, so it settles about as soon as a short one
+- `allowFontScaling` and `maxFontSizeMultiplier`, as on `<Text>`
+- Checked on Expo SDK 58 (React Native 0.88)
+
+### Changed
+
+- `flip`, `scramble` and `uniform` cells take their new width while the letters turn; nothing moves
+  sideways once they have stopped
+
+### Fixed
+
+- Loading words shorter than the text on the board show too, instead of the text standing still
+- Random loading words with `reel` and `roll` show from the first word, instead of an empty board that
+  widened over the whole loop
+- iOS: `reel` and `roll` keep the font's kerning, as on Android: «Tomate» no longer stands 2 pt wider
+  than its `<Text>`
+- iOS: at rest the tops of accents and the bottoms of letters like «g» no longer stay faded; a settled
+  board looks exactly like a `<Text>`, and costs less to draw
+- Android: a board that shows its first text at once is no longer blank for its first frame
+- Android: transition events no longer go through an API React Native has deprecated
+
 ## [0.5.3](https://github.com/enavermate/react-native-splitflap/compare/v0.5.2...v0.5.3) — 2026-10-05
 
 ### ⚠️ Breaking

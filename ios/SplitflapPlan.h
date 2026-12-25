@@ -38,6 +38,12 @@ typedef NS_ENUM(NSInteger, SplitflapEasing) {
 @property (nonatomic, readonly) NSString *transition;
 @property (nonatomic, readonly) double totalMs;
 @property (nonatomic, readonly) BOOL loop;
+/** The cells open on their `from` glyphs as a settled text, whatever was on screen (startingText). */
+@property (nonatomic, readonly) BOOL fresh;
+/** Where a word of another width is held: 0 its left edge, ½, 1 its right; -1 when the plan does not say. */
+@property (nonatomic, readonly) double anchor;
+/** A loading word of the app's own: it sends no events. */
+@property (nonatomic, readonly) BOOL silent;
 @property (nonatomic, readonly) NSArray<SplitflapCellPlan *> *cells;
 
 /** nil when the JSON is not an object; a version above 1 decodes with an empty `cells`. */

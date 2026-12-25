@@ -1,7 +1,9 @@
 import type { CodegenTypes, ColorValue, ViewProps } from 'react-native';
 /**
  * Internal wire contract between `Splitflap` and the native player; not the public API.
- * `plan` is the JSON of a planner `Plan` (v1) — the native decoder reads it by field name.
+ * `plan` is the JSON of a planner `Plan` (v1) — the native decoder reads it by field name. The
+ * component adds two fields of its own: `silent` (a loading word: no events) and `anchor` (where a
+ * word of another width is held: 0, 0.5 or 1; absent = read off the frame's moves).
  */
 export interface NativeProps extends ViewProps {
     text: string;
@@ -19,7 +21,7 @@ export interface NativeProps extends ViewProps {
     allowFontScaling?: boolean;
     maxFontSizeMultiplier?: CodegenTypes.Float;
     surfaceColor?: ColorValue;
-    cellWidth?: CodegenTypes.WithDefault<'natural' | 'stable' | 'uniform' | 'tiered', 'natural'>;
+    cellWidth?: CodegenTypes.WithDefault<'natural' | 'text' | 'uniform' | 'tiered', 'natural'>;
     /** `uniform` and `tiered`: the glyphs the cell widths are measured over (planner `widthGlyphs`). */
     widthGlyphs?: string;
     reduceMotion?: CodegenTypes.WithDefault<'system' | 'always' | 'never', 'system'>;

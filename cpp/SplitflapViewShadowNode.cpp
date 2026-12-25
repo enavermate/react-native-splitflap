@@ -149,7 +149,10 @@ TextAttributes SplitflapViewShadowNode::textAttributes(const LayoutContext& layo
   attributes.fontStyle = fontStyleFromString(props.fontStyle);
   attributes.fontVariant = fontVariantFromStrings(props.fontVariant);
   attributes.foregroundColor = props.color;
-  attributes.letterSpacing = props.letterSpacing;
+  // Absent it arrives as 0, and on iOS a spacing of 0 turns the font's own kerning off.
+  if (props.letterSpacing != 0) {
+    attributes.letterSpacing = props.letterSpacing;
+  }
   if (props.lineHeight > 0) {
     attributes.lineHeight = props.lineHeight;
   }
@@ -225,6 +228,15 @@ Float tierWidthOf(const std::vector<WidthTier>& tiers, Float width) {
 std::mutex gAlphabetMutex;
 std::unordered_map<std::string, std::vector<Float>> gAlphabetWidths;
 constexpr size_t kAlphabetCacheLimit = 256;
+
+#ifndef ANDROID
+// The same for the advances of single glyphs and of pairs, which a `natural` board adds up.
+std::mutex gAdvanceMutex;
+std::unordered_map<std::string, Float> gAdvances;
+constexpr size_t kAdvanceCacheLimit = 4096;
+// iOS rounds what it measures up to the pixel; sums of many glyphs need finer steps than that.
+constexpr Float kAdvancePrecision = 1024;
+#endif
 
 } // namespace
 
@@ -318,8 +330,49 @@ SplitflapViewState SplitflapViewShadowNode::measureGlyphs(const LayoutContext& l
     widths.push_back(std::max(Float{0}, end - starts[i]));
   }
 #else
-  for (const auto& glyph : cellGlyphs(props)) {
-    widths.push_back(measure(glyph).width);
+  // Every glyph starts on the pixel where the <Text> starts it. Measured one by one they lose the
+  // kerning between them, and a board of "Tomate" came out 2 pt wider than the word it hands over
+  // to: what a glyph takes before its neighbour is the pair less the neighbour alone.
+  auto advanceAttributes = paragraphAttributes;
+  // Makes these keys of React Native's measure cache unlike any <Text>'s: before 0.88 it does not
+  // tell one precision from another.
+  advanceAttributes.ellipsizeMode = EllipsizeMode::Head;
+  const auto advanceContext = TextLayoutContext{
+      .pointScaleFactor = layoutContext.pointScaleFactor * kAdvancePrecision,
+      .surfaceId = getSurfaceId(),
+  };
+  const auto font = '\0' + std::to_string(std::hash<TextAttributes>{}(attributes));
+  auto advance = [&](const std::string& run) {
+    const auto key = run + font;
+    {
+      std::lock_guard<std::mutex> lock(gAdvanceMutex);
+      const auto cached = gAdvances.find(key);
+      if (cached != gAdvances.end()) {
+        return cached->second;
+      }
+    }
+    const auto width =
+        textLayoutManager_
+            ->measure(AttributedStringBox{attributedGlyph(run, attributes)}, advanceAttributes, advanceContext, unconstrained)
+            .size.width;
+    std::lock_guard<std::mutex> lock(gAdvanceMutex);
+    if (gAdvances.size() >= kAdvanceCacheLimit) {
+      gAdvances.clear();
+    }
+    gAdvances.emplace(key, width);
+    return width;
+  };
+  const auto glyphs = cellGlyphs(props);
+  const auto pixels = layoutContext.pointScaleFactor;
+  auto end = Float{0};
+  auto edge = Float{0};
+  for (size_t i = 0; i < glyphs.size(); i++) {
+    const auto last = i + 1 == glyphs.size();
+    end += last ? advance(glyphs[i]) : advance(glyphs[i] + glyphs[i + 1]) - advance(glyphs[i + 1]);
+    // The line as a whole is rounded up, as a <Text>'s is.
+    const auto next = (last ? std::ceil(end * pixels - 0.05f) : std::round(end * pixels)) / pixels;
+    widths.push_back(std::max(Float{0}, next - edge));
+    edge = std::max(edge, next);
   }
 #endif
   }

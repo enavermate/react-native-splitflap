@@ -12,6 +12,7 @@
 #import "RCTFabricComponentsPlugins.h"
 
 #import <cmath>
+#import <numeric>
 #import <string>
 #import <vector>
 
@@ -19,9 +20,12 @@ using namespace facebook::react;
 
 // Fade of the drum mask at the top and bottom of a cell, from the approved prototype.
 static const CGFloat kSplitflapMaskFade = 0.16;
+// The fade is at its full strength once a glyph is a sixth of the cell away from its place.
+static const CGFloat kSplitflapMaskRamp = 6;
+static const NSInteger kSplitflapMaskLevels = 32;
 // A mask never resizes with its cell, so it is simply wider than any cell can be.
 static const CGFloat kSplitflapMaskWidth = 4096;
-// A uniform or tiered cell shifts its bounds' origin to centre its glyph, by at most half the
+// Every cell but a natural one shifts its bounds' origin to centre its glyph, by at most half the
 // widest cell; the mask starts well left of that, so the shift never uncovers an edge.
 static const CGFloat kSplitflapMaskOrigin = -kSplitflapMaskWidth / 2;
 // A cell's width settles a little after its glyph, like the prototype (window 1.15·t).
@@ -188,6 +192,25 @@ static NSDictionary<NSString *, id> *SplitflapNoActions(void)
   return actions;
 }
 
+/** The colours of a cell's fade at one of its strengths: 0 hides nothing, the last one the edges. */
+static NSArray *SplitflapMaskColors(NSInteger level)
+{
+  static NSArray<NSArray *> *levels;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    NSMutableArray<NSArray *> *all = [NSMutableArray new];
+    // One colour space for both, or the edges would not interpolate with the middle.
+    id black = (__bridge id)[UIColor colorWithRed:0 green:0 blue:0 alpha:1].CGColor;
+    for (NSInteger i = 0; i <= kSplitflapMaskLevels; i++) {
+      const CGFloat alpha = 1 - (CGFloat)i / kSplitflapMaskLevels;
+      id edge = (__bridge id)[UIColor colorWithRed:0 green:0 blue:0 alpha:alpha].CGColor;
+      [all addObject:@[ edge, black, black, edge ]];
+    }
+    levels = all;
+  });
+  return levels[level];
+}
+
 /** Glyph layers A and B alternate along a path: even glyphs on A, odd on B. */
 static NSInteger SplitflapGlyphOfLayer(NSInteger segment, BOOL isLayerA)
 {
@@ -237,6 +260,8 @@ static CGRect SplitflapBottomHalf(CGRect rect)
 @property (nonatomic, strong) CALayer *glyphD;
 /** Model width, where the cell settles once its plan is over. */
 @property (nonatomic, assign) CGFloat width;
+/** What its glyph draws past that width: a kerned "T" reaches over the "o" after it. */
+@property (nonatomic, assign) CGFloat overhang;
 - (NSArray<CALayer *> *)glyphLayers;
 - (void)removeAllAnimations;
 @end
@@ -249,6 +274,7 @@ static CGRect SplitflapBottomHalf(CGRect rect)
 - (void)removeAllAnimations
 {
   [self.container removeAllAnimations];
+  [self.mask removeAllAnimations];
   for (CALayer *layer in self.glyphLayers) {
     [layer removeAllAnimations];
   }
@@ -363,6 +389,8 @@ struct SplitflapPresented {
   BOOL _inFlight;
   NSString *_inFlightText;
   SplitflapRenderer _inFlightRenderer;
+  /** The last plan is a loading word of the app's own: it sends no events. */
+  BOOL _silent;
   /** Transition of the last plan read; the settled look of `flip` (tiles) outlives its plan. */
   NSString *_styleTransition;
   NSArray<NSString *> *_textGlyphs;
@@ -455,7 +483,7 @@ struct SplitflapPresented {
     if (plan != nil) {
       _styleTransition = plan.transition;
     }
-    if (plan == nil || plan.version > 1 || plan.cells.count < _textGlyphs.count) {
+    if (plan == nil || plan.version > 1 || (!plan.loop && plan.cells.count < _textGlyphs.count)) {
       [self showTextInstantly:text];
     } else {
       [self playPlan:plan text:text];
@@ -475,6 +503,7 @@ struct SplitflapPresented {
   _generation++;
   _inFlight = NO;
   _inFlightText = nil;
+  _silent = NO;
   for (SplitflapCell *cell in _cells) {
     [cell removeAllAnimations];
     [cell.container removeFromSuperlayer];
@@ -540,20 +569,42 @@ struct SplitflapPresented {
   return SplitflapCodePoints(text);
 }
 
-/** `uniform` and `tiered`: the width the atlas centres every glyph in; 0 for the other modes. */
+/** Over a <Text>: every cell stands where its letter does, whatever passes through it. */
+- (BOOL)onText
+{
+  return std::static_pointer_cast<const SplitflapViewProps>(_props)->cellWidth == SplitflapViewCellWidth::Text;
+}
+
+/** The width the atlas centres every glyph in; 0 for `natural`, which does not. */
 - (CGFloat)centreWidth
 {
+  if ([self onText]) {
+    // The atlas widens it to its widest glyph; one value for every word shares one atlas.
+    return 1;
+  }
   return _nodeState ? _nodeState->getData().centreWidth : 0;
 }
 
 /**
- * A cell `width` wide. The atlas draws each glyph centred in `centreWidth`; the bounds' origin
- * shifts that span so its middle is the cell's middle, whatever width the cell has right now.
+ * A cell `width` wide. The atlas draws each glyph centred in its `contentWidth`; the bounds'
+ * origin shifts that span so its middle is the cell's middle, whatever width the cell has right now.
  */
 - (CGRect)cellBoundsWithWidth:(CGFloat)width height:(CGFloat)height
 {
-  const CGFloat centre = [self centreWidth];
-  return CGRectMake(centre > 0 ? (centre - width) / 2 : 0, 0, width, height);
+  const CGFloat drawn = MAX(0, width);
+  const CGFloat origin =
+      [self centreWidth] > 0 ? round((_atlas.contentWidth - drawn) / 2 * _atlas.scale) / _atlas.scale : 0;
+  return CGRectMake(origin, 0, drawn, height);
+}
+
+/** What a cell `width` wide leaves out of its settled `glyph`; the boards with room to spare, none. */
+- (CGFloat)overhangOfGlyph:(NSString *)glyph width:(CGFloat)width
+{
+  const auto mode = std::static_pointer_cast<const SplitflapViewProps>(_props)->cellWidth;
+  if (mode == SplitflapViewCellWidth::Uniform || mode == SplitflapViewCellWidth::Tiered) {
+    return 0;
+  }
+  return [_atlas advanceForGlyph:glyph] - width;
 }
 
 /** The colour under the board: what a flap paints so the half it covers never shows through. */
@@ -587,6 +638,34 @@ struct SplitflapPresented {
     }
   }
   return [_atlas advanceForGlyph:glyph];
+}
+
+/** The width of the glyph a cell opens on: the starting text, as if it had been settled. */
+- (CGFloat)freshWidthOfCell:(SplitflapCellPlan *)cell
+                     before:(NSString *)next
+                    atIndex:(NSUInteger)index
+                     target:(CGFloat)target
+{
+  if (cell.from.length == 0) {
+    return 0;
+  }
+  if ([cell.from isEqualToString:cell.to]) {
+    return target;
+  }
+  const auto mode = std::static_pointer_cast<const SplitflapViewProps>(_props)->cellWidth;
+  if (mode == SplitflapViewCellWidth::Uniform && [self centreWidth] > 0) {
+    return [self centreWidth];
+  }
+  if (mode == SplitflapViewCellWidth::Natural && next.length > 0) {
+    // Closer to the glyph after it by the font's kerning, as the settled text stands.
+    // A kern of 0 is not the default: it turns the font's own kerning off.
+    NSDictionary *attributes = _letterSpacing == 0
+        ? @{NSFontAttributeName : _font}
+        : @{NSFontAttributeName : _font, NSKernAttributeName : @(_letterSpacing)};
+    return [[cell.from stringByAppendingString:next] sizeWithAttributes:attributes].width -
+        [next sizeWithAttributes:attributes].width;
+  }
+  return [self settledWidthOfGlyph:cell.from atIndex:index];
 }
 
 /**
@@ -623,15 +702,9 @@ struct SplitflapPresented {
   cell.mask.anchorPoint = CGPointZero;
   cell.mask.startPoint = CGPointMake(0.5, 0);
   cell.mask.endPoint = CGPointMake(0.5, 1);
-  cell.mask.colors = @[
-    (__bridge id)[UIColor clearColor].CGColor,
-    (__bridge id)[UIColor blackColor].CGColor,
-    (__bridge id)[UIColor blackColor].CGColor,
-    (__bridge id)[UIColor clearColor].CGColor,
-  ];
+  cell.mask.colors = SplitflapMaskColors(0);
   cell.mask.locations = @[ @0, @(kSplitflapMaskFade), @(1 - kSplitflapMaskFade), @1 ];
   cell.mask.actions = SplitflapNoActions();
-  cell.container.mask = cell.mask;
 
   cell.glyphA = [CALayer layer];
   cell.glyphB = [CALayer layer];
@@ -662,12 +735,12 @@ struct SplitflapPresented {
   }
 }
 
-/** The drum look of a cell: masked, flat, two full-tile glyph layers. Every renderer starts here. */
+/** A flat cell of two full-tile glyph layers, with no fade. Every renderer starts here. */
 - (void)applyAtlas:(SplitflapGlyphAtlas *)atlas toCell:(SplitflapCell *)cell
 {
   const CGFloat height = atlas.tileHeight;
   cell.mask.frame = CGRectMake(kSplitflapMaskOrigin, 0, kSplitflapMaskWidth, height);
-  cell.container.mask = cell.mask;
+  cell.container.mask = nil;
   cell.container.sublayerTransform = CATransform3DIdentity;
   for (CALayer *glyphLayer in cell.glyphLayers) {
     glyphLayer.contents = (__bridge id)atlas.image;
@@ -688,7 +761,7 @@ struct SplitflapPresented {
 
 /**
  * The split-flap look: two static halves (A top, B bottom), two flaps hinged on the middle line
- * (C top, D bottom), perspective from the cell centre, no drum mask (it would fade the flaps).
+ * (C top, D bottom), perspective from the cell centre.
  */
 - (void)configureFlipCell:(SplitflapCell *)cell
                     atlas:(SplitflapGlyphAtlas *)atlas
@@ -698,7 +771,6 @@ struct SplitflapPresented {
   const CGFloat height = atlas.tileHeight;
   const CGFloat half = height / 2;
   const CGFloat centreX = -atlas.padding + atlas.tileWidth / 2;
-  cell.container.mask = nil;
   cell.container.sublayerTransform = SplitflapPerspective(kSplitflapFlipPerspective, width, height);
   // The halves take the surface colour, so the half a flap covers never shows through and no
   // card is drawn: a tinted card read as a highlighted block of text.
@@ -707,6 +779,11 @@ struct SplitflapPresented {
     glyphLayer.bounds = CGRectMake(0, 0, atlas.tileWidth, half);
     glyphLayer.backgroundColor = paint;
     glyphLayer.hidden = NO;
+  }
+  // Over a <Text> the resting halves are bare: painted, a cell would cut the "Y" that reaches over it.
+  if ([self onText]) {
+    cell.glyphA.backgroundColor = nil;
+    cell.glyphB.backgroundColor = nil;
   }
   cell.glyphA.position = CGPointMake(-atlas.padding, 0);
   cell.glyphB.position = CGPointMake(-atlas.padding, half);
@@ -737,7 +814,7 @@ struct SplitflapPresented {
 
 - (void)emitTransitionStart:(NSString *)text
 {
-  if (!_eventEmitter) {
+  if (!_eventEmitter || _silent) {
     return;
   }
   std::static_pointer_cast<const SplitflapViewEventEmitter>(_eventEmitter)
@@ -746,7 +823,7 @@ struct SplitflapPresented {
 
 - (void)emitTransitionEnd:(NSString *)text interrupted:(BOOL)interrupted
 {
-  if (!_eventEmitter) {
+  if (!_eventEmitter || _silent) {
     return;
   }
   std::static_pointer_cast<const SplitflapViewEventEmitter>(_eventEmitter)
@@ -815,10 +892,11 @@ struct SplitflapPresented {
     [self applyAtlas:atlas toCell:cell];
     const CGFloat width = [self settledWidthOfGlyph:glyphs[i] atIndex:i];
     cell.width = width;
-    cell.container.bounds = [self cellBoundsWithWidth:width height:atlas.tileHeight];
+    cell.overhang = [self overhangOfGlyph:glyphs[i] width:width];
+    cell.container.bounds = [self cellBoundsWithWidth:width + cell.overhang height:atlas.tileHeight];
     cell.container.position = CGPointMake(x, 0);
     if (flip) {
-      [self configureFlipCell:cell atlas:atlas width:width surface:surface];
+      [self configureFlipCell:cell atlas:atlas width:width + cell.overhang surface:surface];
     }
     [self settleCell:cell onGlyph:glyphs[i] atlas:atlas flip:flip];
     x += width;
@@ -953,6 +1031,66 @@ struct SplitflapPresented {
                                            resumeOffset:resumeOffset];
   [self addTrack:trackA toLayer:cell.glyphA window:window beginTime:beginTime loop:loop];
   [self addTrack:trackB toLayer:cell.glyphB window:window beginTime:beginTime loop:loop];
+  [self addFadeForCell:cellPlan
+                  cell:cell
+                window:window
+             beginTime:beginTime
+                  loop:loop
+                resume:height > 0 ? resumeOffset / height : 0];
+}
+
+/**
+ * The drum's fade at the top and bottom of a cell, so a glyph rolls in and out softly. It is as
+ * strong as the cell is far from rest (0 when a glyph sits exactly in place), so a settled board
+ * looks exactly like its <Text> and neither the start nor the end of a roll pops.
+ */
+- (void)addFadeForCell:(SplitflapCellPlan *)cellPlan
+                  cell:(SplitflapCell *)cell
+                window:(double)window
+             beginTime:(CFTimeInterval)beginTime
+                  loop:(BOOL)loop
+                resume:(double)resume
+{
+  const NSInteger steps = cellPlan.land;
+  const double delay = cellPlan.delayMs;
+  const double duration = cellPlan.durationMs;
+  // The nearer of the two glyphs on their layers, in cell heights from its place.
+  auto levelAt = [&](NSInteger k, double s) -> NSInteger {
+    const double blend = k == 0 ? resume * (1 - MIN(1, s)) : 0;
+    const double rest = MIN(fabs(cellPlan.dir * (k - s) + blend), fabs(cellPlan.dir * (k + 1 - s) + blend));
+    return lround(MIN(1, rest * kSplitflapMaskRamp) * kSplitflapMaskLevels);
+  };
+
+  SplitflapTrack colors(window, NO);
+  NSInteger last = levelAt(0, 0);
+  double lastTime = delay;
+  BOOL skipped = NO;
+  colors.add(0, SplitflapMaskColors(last));
+  colors.add(delay, SplitflapMaskColors(last));
+  for (NSInteger k = 0; k < steps; k++) {
+    const double from = delay + duration * SplitflapEaseInverse(cellPlan.easing, (double)k / steps);
+    const double to = delay + duration * SplitflapEaseInverse(cellPlan.easing, (double)(k + 1) / steps);
+    const NSInteger samples = (NSInteger)MIN(60, MAX(3, ceil((to - from) / 8)));
+    for (NSInteger q = 1; q <= samples; q++) {
+      const double t = from + (to - from) * q / samples;
+      const NSInteger level =
+          q == samples ? 0 : levelAt(k, steps * SplitflapEase(cellPlan.easing, (t - delay) / duration));
+      // Most of a step is spent at full strength: only the ends of a level that holds are keys.
+      if (level == last) {
+        skipped = YES;
+      } else {
+        if (skipped) {
+          colors.add(lastTime, SplitflapMaskColors(last));
+        }
+        colors.add(t, SplitflapMaskColors(level));
+        skipped = NO;
+      }
+      last = level;
+      lastTime = t;
+    }
+  }
+  cell.container.mask = cell.mask;
+  colors.addTo(cell.mask, @"colors", beginTime, loop);
 }
 
 #pragma mark - Scramble
@@ -971,7 +1109,6 @@ struct SplitflapPresented {
                     loop:(BOOL)loop
                presented:(const SplitflapPresented &)presented
 {
-  cell.container.mask = nil;
   NSString *from = cellPlan.path[0];
   NSString *to = cellPlan.path[cellPlan.land];
   const double delay = cellPlan.delayMs;
@@ -1121,7 +1258,7 @@ struct SplitflapPresented {
     SplitflapCell *cell = _cells[i];
     SplitflapPresented &state = presented[i];
     CALayer *container = cell.container.presentationLayer ?: cell.container;
-    state.width = container.bounds.size.width;
+    state.width = MAX(0, container.bounds.size.width - cell.overhang);
     state.hasWidth = YES;
     if (!sameRenderer) {
       continue;
@@ -1164,10 +1301,11 @@ struct SplitflapPresented {
   const SplitflapRenderer renderer = SplitflapRendererFor(plan.transition);
   const BOOL flip = renderer == SplitflapRendererFlip;
   std::vector<SplitflapPresented> presented;
-  if (_inFlight && _atlas != nil) {
+  if (_inFlight && _atlas != nil && !plan.fresh) {
     presented = [self capturePresentedForRenderer:renderer];
   }
   [self interruptIfInFlight];
+  _silent = plan.silent;
   _generation++;
 
   const NSInteger visible = [self visibleGlyphCount];
@@ -1198,66 +1336,51 @@ struct SplitflapPresented {
   [CATransaction setDisableActions:YES];
   [self ensureCellCount:count];
 
+  const BOOL onText = [self onText];
   std::vector<CGFloat> startWidths(count);
   std::vector<CGFloat> targetWidths(count);
   for (NSUInteger i = 0; i < count; i++) {
     SplitflapCellPlan *cellPlan = plan.cells[i];
     const BOOL hasPresented = i < presented.size() && presented[i].hasWidth;
-    startWidths[i] = hasPresented ? presented[i].width : _cells[i].width;
     targetWidths[i] = [self settledWidthOfGlyph:cellPlan.path[cellPlan.land] atIndex:i];
-  }
-  // `stable` and `uniform`: the widest glyph on each cell's way, held while the glyphs turn. A
-  // scramble cell's way is the letters it flickers through, which the plan does not list.
-  // `tiered` holds only the wider of its two ends: a roll through «m» would otherwise widen a
-  // narrow cell on every turn, and the cell clips what passes.
-  const auto cellWidthMode = std::static_pointer_cast<const SplitflapViewProps>(_props)->cellWidth;
-  const BOOL tiered = cellWidthMode == SplitflapViewCellWidth::Tiered;
-  const BOOL stable = cellWidthMode == SplitflapViewCellWidth::Stable ||
-      cellWidthMode == SplitflapViewCellWidth::Uniform || tiered;
-  std::vector<CGFloat> holdWidths(count);
-  if (stable) {
-    for (NSUInteger i = 0; i < count; i++) {
-      SplitflapCellPlan *cellPlan = plan.cells[i];
-      CGFloat widest = MAX(startWidths[i], targetWidths[i]);
-      if (tiered) {
-        holdWidths[i] = widest;
-        continue;
-      }
-      for (NSString *glyph in cellPlan.path) {
-        widest = MAX(widest, [atlas advanceForGlyph:glyph]);
-      }
-      if (renderer == SplitflapRendererScramble && cellPlan.to.length > 0 && cellPlan.land > 0) {
-        for (NSString *glyph in cellPlan.letters) {
-          widest = MAX(widest, [atlas advanceForGlyph:glyph]);
-        }
-      }
-      holdWidths[i] = widest;
+    startWidths[i] = plan.fresh ? [self freshWidthOfCell:cellPlan
+                                                          before:i + 1 < count ? plan.cells[i + 1].from : nil
+                                                         atIndex:i
+                                                          target:targetWidths[i]]
+        : hasPresented          ? presented[i].width
+                                : _cells[i].width;
+    if (onText) {
+      startWidths[i] = targetWidths[i];
     }
   }
+  const auto cellWidthMode = std::static_pointer_cast<const SplitflapViewProps>(_props)->cellWidth;
+  const BOOL steady =
+      cellWidthMode == SplitflapViewCellWidth::Uniform || cellWidthMode == SplitflapViewCellWidth::Tiered;
+  auto loopWidth = [&](NSString *glyph, NSUInteger i) -> CGFloat {
+    // An empty text has no alphabet to size a uniform cell by.
+    return glyph.length > 0 && cellWidthMode == SplitflapViewCellWidth::Uniform && [self centreWidth] > 0
+        ? [self centreWidth]
+        : [self settledWidthOfGlyph:glyph atIndex:i];
+  };
   auto widthAt = [&](NSUInteger i, double t) -> CGFloat {
     SplitflapCellPlan *cellPlan = plan.cells[i];
-    if (stable) {
-      // Opens to the hold width in the first sixth of the turn, holds while the glyphs move, and
-      // narrows to the landed glyph in the tail after they stop.
-      const double start = cellPlan.delayMs;
-      const double open = cellPlan.durationMs / 6;
-      const double land = start + cellPlan.durationMs;
-      const double close = land + cellPlan.durationMs * (kSplitflapWidthWindow - 1);
-      if (t <= start || cellPlan.durationMs <= 0) {
-        return t <= start ? startWidths[i] : targetWidths[i];
-      }
-      if (t < start + open) {
-        const double p = SplitflapEase(SplitflapEasingInOut, (t - start) / open);
-        return startWidths[i] + (holdWidths[i] - startWidths[i]) * p;
-      }
-      if (t < land) {
-        return holdWidths[i];
-      }
-      if (t >= close) {
-        return targetWidths[i];
-      }
-      const double p = SplitflapEase(SplitflapEasingInOut, (t - land) / (close - land));
-      return holdWidths[i] + (targetWidths[i] - holdWidths[i]) * p;
+    if (plan.loop && cellPlan.durationMs > 0) {
+      // Loading words: every cell is as wide as the word on screen, easing to the next one as it
+      // turns — a loop has no start and end width to travel between.
+      const NSUInteger last = cellPlan.path.count - 1;
+      const double s = MIN((double)last, MAX(0, (t - cellPlan.delayMs) / cellPlan.durationMs) * cellPlan.land);
+      const NSUInteger k = MIN(last, (NSUInteger)floor(s));
+      const CGFloat here = loopWidth(cellPlan.path[k], i);
+      const CGFloat next = loopWidth(cellPlan.path[MIN(last, k + 1)], i);
+      return here + (next - here) * SplitflapEase(SplitflapEasingInOut, s - k);
+    }
+    if (steady && cellPlan.durationMs > 0) {
+      // Takes the new width in the first sixth of the turn and a leaving cell closes in the last, so
+      // nothing moves sideways once the glyphs have stopped; the cell clips what is wider.
+      const double part = cellPlan.durationMs / 6;
+      const double from = cellPlan.delayMs + (targetWidths[i] > 0 ? 0 : cellPlan.durationMs - part);
+      const double p = SplitflapEase(SplitflapEasingInOut, MIN(1, MAX(0, (t - from) / part)));
+      return startWidths[i] + (targetWidths[i] - startWidths[i]) * p;
     }
     const double span = cellPlan.durationMs * kSplitflapWidthWindow;
     if (t < cellPlan.delayMs) {
@@ -1280,6 +1403,10 @@ struct SplitflapPresented {
       }
       strongSelf->_inFlight = NO;
       strongSelf->_inFlightText = nil;
+      // Nothing is left to fade, and a mask is a pass of its own on every frame the screen draws.
+      for (SplitflapCell *cell in strongSelf->_cells) {
+        cell.container.mask = nil;
+      }
       [strongSelf emitTransitionEnd:text interrupted:NO];
     }];
   }
@@ -1291,7 +1418,10 @@ struct SplitflapPresented {
   CGFloat finalX = 0;
   // Where the word's left edge is drawn at `t`, against the new frame: where the old word stood,
   // moving to 0 as the content takes the new width, around the parent's anchor (_frameAnchor).
-  const BOOL carried = _frameMoved && window > 0;
+  // A starting text had no frame of its own to move from, and over a <Text> it is the parent that
+  // moves: the plan then says how the word is held.
+  const BOOL held = plan.anchor >= 0;
+  const BOOL carried = !onText && (held ? plan.anchor > 0 : _frameMoved) && window > 0;
   auto contentAt = [&](double t) {
     CGFloat sum = 0;
     for (NSUInteger j = 0; j < count; j++) {
@@ -1300,8 +1430,10 @@ struct SplitflapPresented {
     return sum;
   };
   const CGFloat startContent = carried ? contentAt(0) : 0;
-  const CGFloat shift = _frameShift;
-  const CGFloat anchor = _frameAnchor;
+  const CGFloat anchor = held ? plan.anchor : _frameAnchor;
+  const CGFloat shift = held
+      ? anchor * (std::accumulate(targetWidths.begin(), targetWidths.end(), CGFloat(0)) - startContent)
+      : _frameShift;
   auto offsetAt = [&](double t) -> CGFloat {
     return carried ? shift - anchor * (contentAt(t) - startContent) : 0;
   };
@@ -1313,7 +1445,9 @@ struct SplitflapPresented {
     [cell removeAllAnimations];
     [self applyAtlas:atlas toCell:cell];
 
-    const BOOL widthChanges = startWidths[i] != targetWidths[i] || (stable && holdWidths[i] != targetWidths[i]);
+    cell.overhang =
+        plan.loop ? 0 : [self overhangOfGlyph:cellPlan.path[cellPlan.land] width:targetWidths[i]];
+    const BOOL widthChanges = plan.loop || startWidths[i] != targetWidths[i];
     if (window > 0 && (widthChanges || anyWidthChanges || carried)) {
       NSMutableArray<NSNumber *> *keyTimes = [NSMutableArray arrayWithCapacity:sampleCount];
       NSMutableArray<NSValue *> *bounds = [NSMutableArray arrayWithCapacity:sampleCount];
@@ -1325,7 +1459,7 @@ struct SplitflapPresented {
           x += widthAt(j, t);
         }
         [keyTimes addObject:@((double)q / (sampleCount - 1))];
-        [bounds addObject:[NSValue valueWithCGRect:[self cellBoundsWithWidth:widthAt(i, t) height:height]]];
+        [bounds addObject:[NSValue valueWithCGRect:[self cellBoundsWithWidth:widthAt(i, t) + cell.overhang height:height]]];
         [xs addObject:@(x)];
       }
       if (widthChanges) {
@@ -1353,12 +1487,12 @@ struct SplitflapPresented {
     }
     anyWidthChanges = anyWidthChanges || widthChanges;
     cell.width = targetWidths[i];
-    cell.container.bounds = [self cellBoundsWithWidth:targetWidths[i] height:height];
+    cell.container.bounds = [self cellBoundsWithWidth:targetWidths[i] + cell.overhang height:height];
     cell.container.position = CGPointMake(finalX, 0);
     finalX += targetWidths[i];
 
     if (flip) {
-      [self configureFlipCell:cell atlas:atlas width:targetWidths[i] surface:surface];
+      [self configureFlipCell:cell atlas:atlas width:targetWidths[i] + cell.overhang surface:surface];
     }
 
     const NSInteger steps = cellPlan.land;

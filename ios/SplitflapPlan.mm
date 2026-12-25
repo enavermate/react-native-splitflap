@@ -145,6 +145,9 @@ double SplitflapEaseInverse(SplitflapEasing easing, double p)
   _transition = SplitflapString(dict, @"transition", @"roll");
   _totalMs = MAX(0, SplitflapNumber(dict, @"totalMs", 0));
   _loop = [dict[@"loop"] isKindOfClass:[NSNumber class]] && [dict[@"loop"] boolValue];
+  _fresh = [dict[@"fresh"] isKindOfClass:[NSNumber class]] && [dict[@"fresh"] boolValue];
+  _anchor = MIN(1, SplitflapNumber(dict, @"anchor", -1));
+  _silent = [dict[@"silent"] isKindOfClass:[NSNumber class]] && [dict[@"silent"] boolValue];
   NSMutableArray<SplitflapCellPlan *> *cells = [NSMutableArray new];
   id rawCells = dict[@"cells"];
   if (_version <= 1 && [rawCells isKindOfClass:[NSArray class]]) {
@@ -168,6 +171,9 @@ double SplitflapEaseInverse(SplitflapEasing easing, double p)
   copy->_transition = _transition;
   copy->_totalMs = _totalMs;
   copy->_loop = _loop;
+  copy->_fresh = _fresh;
+  copy->_anchor = _anchor;
+  copy->_silent = _silent;
   NSMutableArray<SplitflapCellPlan *> *cells = [[_cells subarrayWithRange:NSMakeRange(0, count)] mutableCopy];
   cells[count - 1] = [cells[count - 1] copyLandingOn:glyph];
   copy->_cells = cells;

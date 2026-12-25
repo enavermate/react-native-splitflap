@@ -29,7 +29,7 @@ class SplitflapViewState final {
   int visibleCount{-1};
   /**
    * `uniform` and `tiered`: the width every glyph is centred in — the widest cell the board's
-   * alphabets can need; 0 for the other modes, which draw a glyph from its cell's left edge.
+   * alphabets can need; 0 for the other modes.
    */
   Float centreWidth{0};
 

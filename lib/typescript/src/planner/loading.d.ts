@@ -1,6 +1,8 @@
 import type { AlphabetOption, Board, Plan, SplitflapTransition } from './types.js';
 export declare const LOADING_WORD_MS = 430;
 export declare const LOADING_WORDS = 8;
+/** How long each of an app's own loading words shows: long enough to be read. */
+export declare const LOADING_OWN_WORD_MS = 1200;
 /**
  * How long the loading words are: a number of cells, or a range the lengths are drawn from — the
  * shortest and the longest text the board is waiting for, so the words try on the sizes the real

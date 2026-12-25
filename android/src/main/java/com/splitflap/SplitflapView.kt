@@ -23,6 +23,8 @@ import com.facebook.react.bridge.ReactContext
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.uimanager.PixelUtil
 import com.facebook.react.uimanager.UIManagerHelper
+import com.facebook.react.uimanager.common.UIManagerType
+import com.facebook.react.uimanager.events.Event
 import com.facebook.react.views.text.ReactTypefaceUtils
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -70,11 +72,13 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
   var surfaceColor: Int? by font(null)
   var reduceMotion: String = "system"
   /**
-   * `stable` holds the widest glyph on a cell's way while it turns; `uniform` does too, on cells the
-   * shadow node made one width, with each glyph centred; `tiered` centres each glyph in its tier's
-   * width and holds only the wider end; `natural` reflows.
+   * `uniform` and `tiered`: cells the shadow node made of one width or of three, each glyph centred;
+   * `text`: every cell stands where its letter does in the <Text> under the board, from the first
+   * frame, whatever passes through it; `natural` reflows.
    */
   var cellWidth: String = "natural"
+  private val steady get() = cellWidth == "uniform" || cellWidth == "tiered"
+  private val onText get() = cellWidth == "text"
 
   private var cellWidths = FloatArray(0)
   private var ascent = 0f
@@ -99,6 +103,8 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
   private var playback: Playback? = null
   private var generation = 0
   private var inFlightText: String? = null
+  /** The last plan is a loading word of the app's own: it sends no events. */
+  private var silent = false
   private var frameNanos = 0L
   private var frameScheduled = false
 
@@ -117,7 +123,11 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
   fun commit() {
     if (commitPending) return
     commitPending = true
-    postOnAnimation {
+    postOnAnimation(finalizePending)
+  }
+
+  private val finalizePending = Runnable {
+    if (commitPending) {
       commitPending = false
       finalizeUpdates()
     }
@@ -129,6 +139,7 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
     stopFrames()
     playback = null
     inFlightText = null
+    silent = false
     modelWidths = FloatArray(0)
     styleTransition = "roll"
     cellWidths = FloatArray(0)
@@ -147,7 +158,7 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
     if (planDirty) {
       val decoded = SplitflapPlan.decode(plan)
       if (decoded != null) styleTransition = decoded.transition
-      if (decoded == null || decoded.version > 1 || decoded.cells.size < textGlyphs.size) {
+      if (decoded == null || decoded.version > 1 || !decoded.loop && decoded.cells.size < textGlyphs.size) {
         showTextInstantly()
       } else {
         playPlan(decoded)
@@ -268,6 +279,10 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
     return paint.measureText(glyph)
   }
 
+  private fun loopWidth(glyph: String, index: Int): Float =
+    if (glyph.isNotEmpty() && cellWidth == "uniform") cellWidths.maxOrNull() ?: paint.measureText(glyph)
+    else widthOfTextGlyph(glyph, index)
+
   private fun settledWidthOfGlyph(glyph: String, index: Int, settled: List<String>, edges: FloatArray): Float =
     if (index < settled.size && settled[index] == glyph) edges[index + 1] - edges[index]
     else if (glyph.isEmpty()) 0f
@@ -305,8 +320,8 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
     val window: Double,
     val startWidths: FloatArray,
     val targetWidths: FloatArray,
-    /** `stable` only: the widest glyph on each cell's way; null reflows naturally. */
-    val holdWidths: FloatArray?,
+    /** What each landing glyph draws past its cell: a kerned "T" reaches over the "o" after it. */
+    val overhangs: FloatArray,
     val presented: List<Presented?>,
     /** Scramble: the flicker glyph of every step, per cell. */
     val flicker: List<List<String>>,
@@ -337,22 +352,22 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
 
     fun widthAt(i: Int, t: Double): Float {
       val cell = plan.cells[i]
-      if (holdWidths != null) {
-        // Opens to the hold width in the first sixth of the turn, holds while the glyphs move,
-        // and narrows to the landed glyph in the tail after they stop.
-        val start = cell.delayMs
-        val open = cell.durationMs / 6
-        val land = start + cell.durationMs
-        val close = land + cell.durationMs * (WIDTH_WINDOW - 1)
-        if (t <= start || cell.durationMs <= 0) return if (t <= start) startWidths[i] else targetWidths[i]
-        if (t < start + open) {
-          val p = SplitflapEasing.IN_OUT.ease((t - start) / open).toFloat()
-          return startWidths[i] + (holdWidths[i] - startWidths[i]) * p
-        }
-        if (t < land) return holdWidths[i]
-        if (t >= close) return targetWidths[i]
-        val p = SplitflapEasing.IN_OUT.ease((t - land) / (close - land)).toFloat()
-        return holdWidths[i] + (targetWidths[i] - holdWidths[i]) * p
+      if (plan.loop && cell.durationMs > 0) {
+        // Loading words: every cell is as wide as the word on screen, easing to the next one as it
+        // turns — a loop has no start and end width to travel between.
+        val s = SplitflapTimeline.progress(cell, t)
+        val k = s.toInt()
+        val here = loopWidth(cell.glyphAt(k), i)
+        val next = loopWidth(cell.glyphAt(min(k + 1, cell.path.size - 1)), i)
+        return here + (next - here) * SplitflapEasing.IN_OUT.ease(s - k).toFloat()
+      }
+      if (steady && cell.durationMs > 0) {
+        // Takes the new width in the first sixth of the turn and a leaving cell closes in the last,
+        // so nothing moves sideways once the glyphs have stopped; the cell clips what is wider.
+        val part = cell.durationMs / 6
+        val from = cell.delayMs + if (targetWidths[i] > 0) 0.0 else cell.durationMs - part
+        val p = SplitflapEasing.IN_OUT.ease(((t - from) / part).coerceIn(0.0, 1.0)).toFloat()
+        return startWidths[i] + (targetWidths[i] - startWidths[i]) * p
       }
       val span = cell.durationMs * WIDTH_WINDOW
       if (t < cell.delayMs) return startWidths[i]
@@ -388,11 +403,24 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
     finishInstantly(text)
   }
 
+  /** The width of the glyph a cell opens on: the starting text, as if it had been settled. */
+  private fun freshWidth(cell: SplitflapCellPlan, next: String?, target: Float): Float =
+    when {
+      cell.from.isEmpty() -> 0f
+      cell.from == cell.to -> target
+      cellWidth == "uniform" -> max(paint.measureText(cell.from), cellWidths.maxOrNull() ?: 0f)
+      // Closer to the glyph after it by the font's kerning, as the settled text stands.
+      cellWidth == "natural" && !next.isNullOrEmpty() -> paint.measureText(cell.from + next) - paint.measureText(next)
+      else -> paint.measureText(cell.from)
+    }
+
   private fun playPlan(decoded: SplitflapPlan) {
     val renderer = rendererFor(decoded.transition)
     val previous = playback
-    val presented = if (previous != null && inFlightText != null) capturePresented(previous, renderer) else emptyList()
+    val carriesOver = previous != null && inFlightText != null && !decoded.fresh
+    val presented = if (carriesOver) capturePresented(previous!!, renderer) else emptyList()
     interruptIfInFlight()
+    silent = decoded.silent
     generation++
 
     val visible = visibleGlyphCount()
@@ -405,36 +433,35 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
     if (window > 0) {
       for (cell in plan.cells) window = max(window, cell.delayMs + cell.durationMs * WIDTH_WINDOW)
     }
-    val startWidths = FloatArray(count) { i ->
-      presented.getOrNull(i)?.width ?: modelWidths.getOrElse(i) { 0f }
-    }
     val targetWidths = FloatArray(count) { i ->
       settledWidthOfGlyph(plan.cells[i].let { it.glyphAt(it.land) }, i, settled, edges)
     }
-    // A scramble cell's way is the letters it flickers through, which the path does not list.
-    // `tiered` holds only the wider of its two ends: a roll through «m» would otherwise widen a
-    // narrow cell on every turn, and the cell clips what passes.
-    val holdWidths = if (cellWidth == "tiered") {
-      FloatArray(count) { i -> max(startWidths[i], targetWidths[i]) }
-    } else if (cellWidth == "stable" || cellWidth == "uniform") {
-      FloatArray(count) { i ->
-        val cell = plan.cells[i]
-        val way = if (renderer == Renderer.SCRAMBLE) cell.path + cell.letters else cell.path
-        way.fold(max(startWidths[i], targetWidths[i])) { widest, glyph ->
-          max(widest, if (glyph.isEmpty()) 0f else paint.measureText(glyph))
-        }
-      }
-    } else null
+    val startWidths = FloatArray(count) { i ->
+      if (onText) targetWidths[i]
+      else if (plan.fresh) freshWidth(plan.cells[i], plan.cells.getOrNull(i + 1)?.from, targetWidths[i])
+      else presented.getOrNull(i)?.width ?: modelWidths.getOrElse(i) { 0f }
+    }
     val flicker = plan.cells.mapIndexed { i, cell ->
       if (renderer == Renderer.SCRAMBLE) flickerOf(cell, i) else emptyList()
     }
 
     stopFrames()
     modelWidths = targetWidths
-    val move = pendingMove?.takeIf { SystemClock.uptimeMillis() - it.atMillis < MOVE_WINDOW_MS }
+    val move =
+      if (onText) {
+        null
+      } else if (plan.anchor >= 0) {
+        // A starting text had no frame of its own to move from, and over a <Text> it is the parent
+        // that moves: the plan then says how the word is held.
+        val anchor = plan.anchor.toFloat()
+        FrameMove(anchor * (targetWidths.sum() - startWidths.sum()), anchor, SystemClock.uptimeMillis())
+      } else {
+        pendingMove?.takeIf { SystemClock.uptimeMillis() - it.atMillis < MOVE_WINDOW_MS }
+      }
     pendingMove = null
     val next = Playback(
-      plan, text, renderer, window, startWidths, targetWidths, holdWidths,
+      plan, text, renderer, window, startWidths, targetWidths,
+      FloatArray(count) { i -> if (plan.loop) 0f else drawnWidth(plan.cells[i].let { it.glyphAt(it.land) }, targetWidths[i]) - targetWidths[i] },
       List(count) { presented.getOrNull(it) }, flicker,
       if (renderer == Renderer.FLIP) surfaceColor() else 0,
     )
@@ -523,17 +550,23 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
 
   // Events
 
-  private fun emitTransitionStart(text: String) {
+  // UIManagerHelper.getEventDispatcherForReactTag is deprecated since React Native 0.85, and its
+  // replacement, getEventDispatcher(context), does not exist before it. The Fabric UI manager holds
+  // the same dispatcher on every version from 0.81.
+  private fun dispatch(event: Event<*>) {
     val reactContext = context as? ReactContext ?: return
-    UIManagerHelper.getEventDispatcherForReactTag(reactContext, id)
-      ?.dispatchEvent(TransitionStartEvent(UIManagerHelper.getSurfaceId(this), id, text))
+    UIManagerHelper.getUIManager(reactContext, UIManagerType.FABRIC)?.eventDispatcher?.dispatchEvent(event)
+  }
+
+  private fun emitTransitionStart(text: String) {
+    if (silent) return
+    dispatch(TransitionStartEvent(UIManagerHelper.getSurfaceId(this), id, text))
   }
 
   private fun emitTransitionEnd(text: String, interrupted: Boolean) {
+    if (silent) return
     if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "event text=$text interrupted=$interrupted")
-    val reactContext = context as? ReactContext ?: return
-    UIManagerHelper.getEventDispatcherForReactTag(reactContext, id)
-      ?.dispatchEvent(TransitionEndEvent(UIManagerHelper.getSurfaceId(this), id, text, interrupted))
+    dispatch(TransitionEndEvent(UIManagerHelper.getSurfaceId(this), id, text, interrupted))
   }
 
   private fun finishInstantly(text: String) {
@@ -587,6 +620,12 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
 
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
+    // A commit mounted in this very frame: its callback comes with the next one, and until then a new
+    // board would be blank where the text it opens on should already stand.
+    if (commitPending) {
+      removeCallbacks(finalizePending)
+      finalizePending.run()
+    }
     // No clip to the frame: a word in flight is drawn where the old one stood, and a leaving word
     // can be wider than the new frame for a moment. React Native's views do not clip their
     // children; each cell still clips its own glyphs.
@@ -601,7 +640,7 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
     val surface = if (flip) surfaceColor() else 0
     for (i in glyphs.indices) {
       if (flip) drawFlipBackground(canvas, edges[i], edges[i + 1] - edges[i], surface)
-      drawGlyph(canvas, glyphs[i], edges[i], 0f, 255, edges[i + 1] - edges[i])
+      drawGlyph(canvas, glyphs[i], edges[i], 0f, 255, drawnWidth(glyphs[i], edges[i + 1] - edges[i]))
     }
   }
 
@@ -617,9 +656,11 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
     var x = offset
     for (i in p.plan.cells.indices) {
       val cell = p.plan.cells[i]
-      val w = p.widthAt(i, t)
+      val width = p.widthAt(i, t)
+      val w = max(0f, width + p.overhangs[i])
       if (!p.moving(cell) || t >= cell.delayMs + cell.durationMs && !p.plan.loop) {
-        if (p.renderer == Renderer.FLIP) drawFlipBackground(canvas, x, w, p.surface)
+        // Painted over a <Text>, a landed cell would cut the "Y" that reaches over it.
+        if (p.renderer == Renderer.FLIP && !onText) drawFlipBackground(canvas, x, w, p.surface)
         drawGlyph(canvas, cell.glyphAt(cell.land), x, 0f, 255, w)
       } else {
         canvas.save()
@@ -631,19 +672,23 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
         }
         canvas.restore()
       }
-      x += w
+      x += width
     }
     if (masked) canvas.restore()
   }
 
   private fun cellHeight() = if (lineHeight > 0) lineHeight else height.toFloat()
 
-  /** `w`: the cell's width now; a `uniform` or `tiered` board centres the glyph in it. */
+  /** The room a settled glyph is drawn in: its own width where the cell is as tight as the text. */
+  private fun drawnWidth(glyph: String, cell: Float): Float =
+    if (steady) cell else if (glyph.isEmpty()) 0f else paint.measureText(glyph)
+
+  /** `w`: the room the glyph is drawn in; every board but a `natural` one centres it there. */
   private fun drawGlyph(canvas: Canvas, glyph: String, x: Float, dy: Float, alpha: Int, w: Float) {
     if (glyph.isEmpty() || alpha <= 0) return
     val base = paint.color
     paint.alpha = Color.alpha(base) * alpha / 255
-    val inset = if (cellWidth == "uniform" || cellWidth == "tiered") (w - paint.measureText(glyph)) / 2 else 0f
+    val inset = if (cellWidth != "natural") (w - paint.measureText(glyph)) / 2 else 0f
     canvas.drawText(glyph, x + inset, ascent + dy, paint)
     paint.color = base
   }

@@ -141,6 +141,7 @@ static NSString *SplitflapColorKey(UIColor *color)
   // A uniform board centres every glyph in its cell: the tile's content is the cell width, and the
   // glyph is drawn in the middle of it, so the layers need no offset of their own.
   const CGFloat content = MAX(widest, centreWidth);
+  _contentWidth = content;
   _tileWidth = ceil(content) + 2 * _padding;
 
   NSUInteger perRow = MAX(1, (NSUInteger)floor(kSplitflapAtlasMaxRowWidth / _tileWidth));
@@ -162,7 +163,9 @@ static NSString *SplitflapColorKey(UIColor *color)
       CGFloat x = (index % perRow) * self->_tileWidth;
       CGFloat y = (index / perRow) * self->_tileHeight;
       if (glyph.length > 0) {
-        const CGFloat inset = centreWidth > 0 ? (content - advances[glyph].doubleValue) / 2 : 0;
+        // On a whole pixel, as the cell's bounds are: the two cancel out and the glyph stays sharp.
+        const CGFloat inset =
+            centreWidth > 0 ? round((content - advances[glyph].doubleValue) / 2 * scale) / scale : 0;
         [glyph drawAtPoint:CGPointMake(x + self->_padding + inset, y + topOffset) withAttributes:attributes];
       }
       CGRect rect = CGRectMake(x / imageSize.width,

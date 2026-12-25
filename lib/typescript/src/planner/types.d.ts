@@ -22,6 +22,11 @@ export type Plan = {
     cells: CellPlan[];
     /** Replay from the start when totalMs elapses (loading plans). */
     loop?: boolean;
+    /**
+     * The cells open on their `from` glyphs as a settled text (`startingText`), whatever the player
+     * had on screen: it starts each cell at that glyph's width and carries nothing over.
+     */
+    fresh?: boolean;
 };
 export type CellPlan = {
     i: number;
@@ -77,6 +82,11 @@ export type TransitionInput = {
     duration?: number;
     /** Delay between consecutive changed cells in ms (40). */
     stagger?: number;
+    /**
+     * The longest the last changed cell may wait, in ms: a change of many cells takes a shorter
+     * `stagger` to fit, and one of few keeps its own. Every cell still turns for the full `duration`.
+     */
+    maxTotalStagger?: number;
     staggerOrder?: StaggerOrder;
     /** Which way each cell rolls; `random` by default. */
     direction?: Direction;
@@ -86,6 +96,8 @@ export type TransitionInput = {
     now: number;
     /** Every cell settles at once: path [to], duration 0. */
     instant?: boolean;
+    /** Turns from this text instead of from what the board shows; `instant` wins over it. */
+    startingText?: string;
 };
 /** One cell as the player is currently playing it. */
 export type BoardCell = {

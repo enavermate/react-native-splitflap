@@ -34,8 +34,10 @@
   a transition once; it never runs per frame
 - 🔁 **Interruptible** — a new text mid-flight continues from where every cell is, without a jump
 - ⏳ **Loading built in** — random words spin while data loads, then the real text lands from
-  whichever is showing; numbers load as digits, and `loadingLength` takes the range the text may
-  come in
+  whichever is showing; numbers load as digits, `loadingLength` takes the range the text may come
+  in, and `loadingWords` takes your own words instead
+- 📝 **Plain text that turns** — `SplitflapText` is ordinary text with a board over it only while it
+  changes, for screens where any of many words may
 - ♿ **Accessible** — announced as text with its full value, and Reduce Motion honoured
 - 🪶 **No dependencies** — `react` and `react-native` are its only peers: no Reanimated, no Skia
 - 🎯 **Pixel-identical at rest** — a settled board draws every glyph where a `<Text>` with the same
@@ -94,14 +96,71 @@ import { Splitflap } from '@enavermate/react-native-splitflap';
 The defaults are the look we found best: `reel`, cells reflowing like text, tabular digits, and
 every other cell coming from above while the rest come from below.
 
+## 🎚️ From minimal to full
+
+The same board three times: the least it needs, what an app usually sets, and every setting at once.
+
+**Minimal**
+
+```tsx
+<Splitflap text={level} />
+```
+
+**Everyday** — a level from A1 to C2 that never moves sideways and does not animate when the screen opens
+
+```tsx
+<Splitflap
+  text={level}
+  transition="reel"
+  cellWidth="uniform"
+  duration={500}
+  stagger={30}
+  animateOnMount={false}
+  style={{ fontSize: 24, fontWeight: '700', color: '#fff' }}
+/>
+```
+
+**Full** — `flip` and `scramble` take no `direction`, and `flip` needs a `surfaceColor`
+
+```tsx
+<Splitflap
+  text={level}
+  // How a letter changes
+  transition="reel" // 'reel' | 'roll' | 'flip' | 'scramble'
+  direction="auto" // 'random' | 'auto' | 'up' | 'down'
+  cellWidth="uniform" // 'natural' | 'uniform'
+  alphabet="latin"
+  // How long it takes
+  duration={650}
+  stagger={40}
+  maxTotalStagger={400}
+  staggerOrder="ltr" // 'ltr' | 'rtl' | 'random'
+  seed={7}
+  // The first show, and a reused list row
+  startingText="A1"
+  contentKey={user.id}
+  // While the text is not known yet
+  loading={isLoading}
+  loadingWords={['A1', 'B1', 'C1']} // or loadingLength={2} for random words
+  loadingWordMs={1200}
+  // Accessibility
+  reduceMotion="system" // 'system' | 'always' | 'never'
+  allowFontScaling
+  maxFontSizeMultiplier={1.3}
+  style={{ fontSize: 24, fontWeight: '700', color: '#fff', textAlign: 'left' }}
+  onTransitionStart={({ text }) => console.log('started', text)}
+  onTransitionEnd={({ text, interrupted }) => console.log(text, interrupted)}
+/>
+```
+
 ## 🎞️ Transitions
 
-| `transition`       | What every changed letter does                                                                    |
-| ------------------ | ------------------------------------------------------------------------------------------------- |
-| `flip`             | Flips over in halves, like a departure board. Needs `surfaceColor`                                |
-| `reel` _(default)_ | Spins through the alphabet between the old letter and the new one, like a slot machine reel       |
-| `roll`             | Rolls through a few letters: its neighbours when the new one is close, random ones when it is far |
-| `scramble`         | Flickers through random letters of its own script, then locks                                     |
+| `transition`       | What every changed letter does                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------- |
+| `flip`             | Flips over in halves, like a departure board. Needs `surfaceColor`                          |
+| `reel` _(default)_ | Spins through the alphabet between the old letter and the new one, like a slot machine reel |
+| `roll`             | Rolls straight from the old letter to the new one, in one step                              |
+| `scramble`         | Flickers through random letters of its own script, then locks                               |
 
 ### `flip` and `surfaceColor`
 
@@ -144,7 +203,7 @@ few frames — so under `natural` the cell would reflow for each: the flaps reac
 and the word jumps. Without a `cellWidth` they keep every letter near its own width instead: the
 text's alphabets measured and sorted into narrow, regular and wide cells. A flip always falls and a
 scramble does not travel, so neither takes a `direction`. TypeScript refuses those combinations; in
-plain JavaScript `natural` falls back to the default. `stable` and `tiered`, the widths before 0.6,
+plain JavaScript `natural` falls back to the default. `stable` and `tiered`, the widths before 0.5.3,
 are taken as the default too, so an app that still passes them keeps working.
 
 Digits are tabular by default (`fontVariant: ['tabular-nums']`), so numbers keep their width in
@@ -168,26 +227,31 @@ every mode.
 
 ## ⚙️ Props
 
-| Prop                | Type                                       | Default        |                                                                                                                                                                                                                                          |
-| ------------------- | ------------------------------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `text`              | `string`                                   | —              | **Required.** What the board shows                                                                                                                                                                                                       |
-| `transition`        | `'flip' \| 'reel' \| 'roll' \| 'scramble'` | `'reel'`       | See [Transitions](#️-transitions)                                                                                                                                                                                                         |
-| `surfaceColor`      | `ColorValue`                               | —              | The background colour under the text. Required wherever `transition` can be `flip`                                                                                                                                                       |
-| `cellWidth`         | `'natural' \| 'uniform'`                   | per transition | See [Cell width](#-cell-width)                                                                                                                                                                                                           |
-| `direction`         | `'random' \| 'auto' \| 'up' \| 'down'`     | `'random'`     | See [Direction](#-direction)                                                                                                                                                                                                             |
-| `duration`          | `number`                                   | `650`          | Milliseconds per cell; `flip` takes 1.6×                                                                                                                                                                                                 |
-| `stagger`           | `number`                                   | `40`           | Milliseconds between consecutive changed cells                                                                                                                                                                                           |
-| `staggerOrder`      | `'ltr' \| 'rtl' \| 'random'`               | `'ltr'`        | The order the cells start in                                                                                                                                                                                                             |
-| `alphabet`          | `'auto' \| script name \| { letters }`     | `'auto'`       | The letters a cell travels through: `auto` takes each letter's script from the text; a script name (`'latin'`, `'cyrillic'`, `'devanagari'`…) also sets the loading words' script; `{ letters }` sets your own. See [Scripts](#-scripts) |
-| `animateOnMount`    | `boolean`                                  | `true`         | `false` shows the first text — and the first after `contentKey` changes — at once                                                                                                                                                        |
-| `contentKey`        | `string \| number`                         | —              | Replans even if `text` did not change: a recycled list row showing a new item                                                                                                                                                            |
-| `loading`           | `boolean`                                  | `false`        | Loops random words of the text's script until it turns `false`                                                                                                                                                                           |
-| `loadingLength`     | `number \| { min, max }`                   | —              | The loading words' length, in cells: a number for exactly that many (a count of known width), `{ min, max }` for lengths drawn from the range the real text may come in. Without it the words wander ±1 around the text's length         |
-| `reduceMotion`      | `'system' \| 'always' \| 'never'`          | `'system'`     | `system` follows the device's Reduce Motion setting                                                                                                                                                                                      |
-| `seed`              | `number`                                   | `1`            | Makes the random choices reproducible                                                                                                                                                                                                    |
-| `onTransitionStart` | `({ text }) => void`                       | —              | A transition began to play                                                                                                                                                                                                               |
-| `onTransitionEnd`   | `({ text, interrupted }) => void`          | —              | The board settled, or a newer text interrupted it                                                                                                                                                                                        |
-| `style`             | `TextStyle`                                | —              | Font family, size, weight, style, variant, colour, letter spacing, line height — as on `<Text>`                                                                                                                                          |
+| Prop                                        | Type                                       | Default        |                                                                                                                                                                                                                                          |
+| ------------------------------------------- | ------------------------------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `text`                                      | `string`                                   | —              | **Required.** What the board shows                                                                                                                                                                                                       |
+| `transition`                                | `'flip' \| 'reel' \| 'roll' \| 'scramble'` | `'reel'`       | See [Transitions](#️-transitions)                                                                                                                                                                                                         |
+| `surfaceColor`                              | `ColorValue`                               | —              | The background colour under the text. Required wherever `transition` can be `flip`                                                                                                                                                       |
+| `cellWidth`                                 | `'natural' \| 'uniform'`                   | per transition | See [Cell width](#-cell-width)                                                                                                                                                                                                           |
+| `direction`                                 | `'random' \| 'auto' \| 'up' \| 'down'`     | `'random'`     | See [Direction](#-direction)                                                                                                                                                                                                             |
+| `duration`                                  | `number`                                   | `650`          | Milliseconds per cell; `flip` takes 1.6×                                                                                                                                                                                                 |
+| `stagger`                                   | `number`                                   | `40`           | Milliseconds between consecutive changed cells                                                                                                                                                                                           |
+| `maxTotalStagger`                           | `number`                                   | —              | The longest the last changed cell may wait, in ms: a long change takes a shorter `stagger` to fit                                                                                                                                        |
+| `staggerOrder`                              | `'ltr' \| 'rtl' \| 'random'`               | `'ltr'`        | The order the cells start in                                                                                                                                                                                                             |
+| `alphabet`                                  | `'auto' \| script name \| { letters }`     | `'auto'`       | The letters a cell travels through: `auto` takes each letter's script from the text; a script name (`'latin'`, `'cyrillic'`, `'devanagari'`…) also sets the loading words' script; `{ letters }` sets your own. See [Scripts](#-scripts) |
+| `animateOnMount`                            | `boolean`                                  | `true`         | `false` shows the first text — and the first after `contentKey` changes — at once                                                                                                                                                        |
+| `startingText`                              | `string`                                   | —              | The text the first show turns from, instead of an empty board; `textAlign` says where it is held                                                                                                                                         |
+| `contentKey`                                | `string \| number`                         | —              | Replans even if `text` did not change: a recycled list row showing a new item                                                                                                                                                            |
+| `loading`                                   | `boolean`                                  | `false`        | Loops random words of the text's script until it turns `false`                                                                                                                                                                           |
+| `loadingLength`                             | `number \| { min, max }`                   | —              | The loading words' length, in cells: a number for exactly that many (a count of known width), `{ min, max }` for lengths drawn from the range the real text may come in. Without it the words wander ±1 around the text's length         |
+| `loadingWords`                              | `readonly string[]`                        | —              | Your own words to show while `loading`, in their order; they send no events                                                                                                                                                              |
+| `loadingWordMs`                             | `number`                                   | `1200` / `430` | Milliseconds each loading word shows: your own / the random ones                                                                                                                                                                         |
+| `reduceMotion`                              | `'system' \| 'always' \| 'never'`          | `'system'`     | `system` follows the device's Reduce Motion setting                                                                                                                                                                                      |
+| `allowFontScaling`, `maxFontSizeMultiplier` | `boolean`, `number`                        | `true`, —      | As on `<Text>`                                                                                                                                                                                                                           |
+| `seed`                                      | `number`                                   | `1`            | Makes the random choices reproducible                                                                                                                                                                                                    |
+| `onTransitionStart`                         | `({ text }) => void`                       | —              | A transition began to play                                                                                                                                                                                                               |
+| `onTransitionEnd`                           | `({ text, interrupted }) => void`          | —              | The board settled, or a newer text interrupted it                                                                                                                                                                                        |
+| `style`                                     | `TextStyle`                                | —              | Font family, size, weight, style, variant, colour, letter spacing, line height — as on `<Text>`                                                                                                                                          |
 
 Every `View` prop passes through. `accessibilityLabel` defaults to `text`.
 
@@ -226,6 +290,10 @@ transition chosen at run time.
 **`stagger?: number`** — default `40` (`DEFAULT_STAGGER_MS`). Milliseconds between the starts of
 consecutive changed cells; `0` starts them all together.
 
+**`maxTotalStagger?: number`** — the longest the last changed cell may wait, in ms. A change of many
+cells takes a shorter `stagger` to fit, and one of few keeps its own; every cell still turns for the
+full `duration`. A board then settles in about the same time whatever the text's length.
+
 **`staggerOrder?: 'ltr' | 'rtl' | 'random'`** — default `'ltr'`. The order the changed cells start
 in: left to right, right to left, or shuffled (reproducibly, by `seed`).
 
@@ -249,9 +317,21 @@ drawn from the range — the shortest and longest text the board is waiting for 
 order, rounded down, never below 1). Without it the words wander ±1 around the text's length, or
 around 6 when the text is empty.
 
+**`loadingWords?: readonly string[]`** — your own words to show while `loading`, in this order and
+from the first, over and over: each turns into the next as any change does, and the real text lands
+from the one on screen. They call neither `onTransitionStart` nor `onTransitionEnd`, the label for
+screen readers stays `text`, and `loadingLength` does not apply. An empty list means random words.
+
+**`loadingWordMs?: number`** — how long each loading word shows: `1200` by default for
+`loadingWords` (`LOADING_OWN_WORD_MS`), `430` for the random ones.
+
 **`animateOnMount?: boolean`** — default `true`. `false`: the first text appears at once, and so
 does the first text after `contentKey` changes; later changes animate. For list rows that are
 recycled.
+
+**`startingText?: string`** — the text the first show turns from, and the first after `contentKey`
+changes, instead of an empty board. It wins over `animateOnMount={false}`. A text of another width
+is held where `textAlign` in `style` says: by its left edge, its middle or its right edge.
 
 **`contentKey?: string | number`** — replans when it changes even if `text` did not: a recycled
 row now showing another item with the same label.
@@ -266,7 +346,10 @@ the random direction, loading words), so the same seed plays the same way.
 `fontVariant`, `color`, `letterSpacing` and `lineHeight` style the glyphs, as on `<Text>`; the
 rest (margins, `alignSelf`, `opacity`…) styles the board's view. Digits are tabular by default
 (`fontVariant: ['tabular-nums']`); any `fontVariant` you pass replaces that. Follows the system
-font size (Dynamic Type / font scale).
+font size (Dynamic Type / font scale). `textAlign` says where `startingText` is held.
+
+**`allowFontScaling?: boolean`**, **`maxFontSizeMultiplier?: number`** — as on `<Text>`: `false`
+keeps the font at its own size, a number caps how much it grows.
 
 **`onTransitionStart?: (event: { text: string }) => void`** — a change began to animate. Not called
 when it shows at once (Reduce Motion, `animateOnMount={false}`).
@@ -276,6 +359,22 @@ settled on `text`; `interrupted: true` when a newer text took over before it did
 
 **View props** — every other `View` prop passes through (`testID`, `onLayout`, `pointerEvents`…).
 The board is one accessible element with role `text`; `accessibilityLabel` defaults to `text`.
+
+### `<SplitflapText>`
+
+A `<Text>` all the time, with a board over it only while a change turns. For screens with many words,
+any of which may change: a board for each would be there for nothing. The new text takes its room at
+once, so its neighbours never move, and a longer word leaving is cut at that room instead of lying
+over them.
+
+It takes `text`, `style` and the settings of a change — `transition`, `surfaceColor`, `direction`,
+`duration`, `stagger`, `maxTotalStagger`, `staggerOrder`, `alphabet`, `seed`, `reduceMotion`, the font
+scaling props and both events — but none of the loading or first-show ones, and no `cellWidth`: in
+every transition a letter turns in the very place it has in the text, so nothing shifts when the turn
+starts or ends. The first text is still. `textAlign` in `style` aligns the text.
+
+The text wraps as any `<Text>`, within `numberOfLines` when you pass one. A board is one line, so a new
+text that takes several changes at once, without a turn.
 
 ### Functions and constants
 
@@ -287,6 +386,8 @@ The board is one accessible element with role `text`; `accessibilityLabel` defau
 | `planTransition`                            | `(board: Board, input: TransitionInput) => { plan: Plan; board: Board }`                         | Plans a change of text: every cell's path, timing and direction. Retargets from wherever the cells are at `input.now`                               |
 | `loadingPlan`                               | `(length: LoadingLength, seed: number, options: LoadingOptions) => { plan: Plan; board: Board }` | Plans the looping loading words                                                                                                                     |
 | `DEFAULT_DURATION_MS`, `DEFAULT_STAGGER_MS` | `650`, `40`                                                                                      | The defaults of `duration` and `stagger`                                                                                                            |
+| `SplitflapText`                             | `(props: SplitflapTextProps) => ReactElement`                                                    | Plain text that turns when it changes                                                                                                               |
+| `LOADING_OWN_WORD_MS`                       | `1200`                                                                                           | How long each of `loadingWords` shows                                                                                                               |
 | `LOADING_WORD_MS`, `LOADING_WORDS`          | `430`, `8`                                                                                       | How long each loading word shows, and how many words one loop holds                                                                                 |
 
 The players run the plans the planner returns, so the planner is enough to test what a board will
@@ -311,15 +412,16 @@ plan.totalMs; // when the board settles
 | Type                                                           | Shape                                                                                                                                                                                                                                                                                                                                                                                                      |
 | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SplitflapProps`                                               | The props above                                                                                                                                                                                                                                                                                                                                                                                            |
+| `SplitflapTextProps`                                           | The props of `<SplitflapText>`                                                                                                                                                                                                                                                                                                                                                                             |
 | `SplitflapTransition`                                          | `'flip' \| 'reel' \| 'roll' \| 'scramble'`                                                                                                                                                                                                                                                                                                                                                                 |
 | `SplitflapCellWidth`, `SplitflapSteadyCellWidth`               | `'natural' \| 'uniform'`; the steady one without `'natural'`                                                                                                                                                                                                                                                                                                                                               |
 | `Direction`, `StaggerOrder`                                    | `'random' \| 'auto' \| 'up' \| 'down'`; `'ltr' \| 'rtl' \| 'random'`                                                                                                                                                                                                                                                                                                                                       |
 | `SplitflapScript`, `AlphabetOption`                            | The script names listed under `alphabet`; `'auto' \| SplitflapScript \| { letters: string }`                                                                                                                                                                                                                                                                                                               |
 | `LoadingLength`                                                | `number \| { min: number; max: number }`                                                                                                                                                                                                                                                                                                                                                                   |
 | `SplitflapTransitionStartEvent`, `SplitflapTransitionEndEvent` | `{ text }`; `{ text, interrupted }`                                                                                                                                                                                                                                                                                                                                                                        |
-| `TransitionInput`                                              | `{ text; now; transition?; duration?; stagger?; staggerOrder?; direction?; alphabet?; seed?; instant? }` — `now` is the plan's start in your clock (the same clock for later retargets); `instant` settles every cell at once                                                                                                                                                                              |
+| `TransitionInput`                                              | `{ text; now; transition?; duration?; stagger?; maxTotalStagger?; staggerOrder?; direction?; alphabet?; seed?; instant?; startingText? }` — `now` is the plan's start in your clock (the same clock for later retargets); `instant` settles every cell at once                                                                                                                                             |
 | `LoadingOptions`                                               | `{ now; alphabet?; text?; wordMs?; transition?; exactLength? }` — `text` lends its script to the words; `exactLength` makes a number `length` exact instead of ±1                                                                                                                                                                                                                                          |
-| `Plan`                                                         | `{ v: 1; transition; totalMs; cells: CellPlan[]; loop? }` — one change of the whole board; `loop` replays it (loading)                                                                                                                                                                                                                                                                                     |
+| `Plan`                                                         | `{ v: 1; transition; totalMs; cells: CellPlan[]; loop?; fresh? }` — one change of the whole board; `loop` replays it (loading); `fresh` opens on `startingText` whatever was on screen                                                                                                                                                                                                                     |
 | `CellPlan`                                                     | `{ i; from; to; path; land; delayMs; durationMs; easing; dir; stepMs?; letters?; resume? }` — cell `i` goes from `from` through `path` and settles on `path[land]` (= `to`; `''` is an empty cell) after `delayMs`, over `durationMs`; `dir` 1 = the new glyph comes from below; `letters`/`stepMs` are what a scramble flickers through and how often; `resume` continues a cell another plan interrupted |
 | `Easing`                                                       | `'out' \| 'inOut' \| 'linear'`                                                                                                                                                                                                                                                                                                                                                                             |
 | `Board`, `BoardCell`                                           | What the planner remembers between changes: `{ revision; cells: { cell: CellPlan; startMs; loopMs? }[] }`. Immutable; every call returns a new one                                                                                                                                                                                                                                                         |
@@ -338,14 +440,15 @@ plan.totalMs; // when the board settles
 
 | Expo SDK | React Native | iOS | Android |
 | -------- | ------------ | --- | ------- |
+| 58       | 0.88         | ✅  | ✅      |
 | 57       | 0.86         | ✅  | ✅      |
 | 56       | 0.85         | ✅  | ✅      |
 | 55       | 0.83         | ✅  | ✅      |
 | 54       | 0.81         | ✅  | ✅      |
 
 Each is a fresh Expo app of that SDK with the package installed from the same tarball npm gets,
-built in Release and run on the iOS 26 simulator and the Android 16 emulator: every transition,
-the scripts, numbers and loading on one screen, checked on screenshots.
+built in Release and run on an iOS simulator (iOS 27 for SDK 58, iOS 26 before it) and the Android 16
+emulator: every transition, the scripts, numbers and loading on one screen, checked on screenshots.
 
 Both players take the same plan from the JavaScript planner: the same transitions, the same
 timing, and a test that checks every Android cell is where the planner puts it at every instant.
@@ -407,6 +510,34 @@ const cells = Math.max(...cities.map((c) => c.length));
 />
 ```
 
+**Waiting in your own words** — each turns into the next, and the real text lands from the last
+
+```tsx
+<Splitflap
+  text={word ?? ''}
+  loading={word === undefined}
+  loadingWords={['ventana', 'mañana', 'ciudad']}
+/>
+```
+
+**A first show that turns from something** — a greeting changing language, a price from its old value
+
+```tsx
+<Splitflap text="Hola" startingText="Hello" />
+```
+
+**Long and short texts in the same time** — no letter starts later than 200 ms
+
+```tsx
+<Splitflap text={headline} maxTotalStagger={200} />
+```
+
+**Words of a text that change** — see [`<SplitflapText>`](#splitflaptext)
+
+```tsx
+<SplitflapText text={showTranslation ? 'ventana' : 'window'} duration={450} />
+```
+
 ## 🔤 Scripts
 
 A cell rolls through the alphabet of its own letter's script, read from the text — no language
@@ -437,13 +568,16 @@ has no alphabet for changes in one step: a board never fails on an unknown scrip
 
 - Right-to-left scripts are not supported: Arabic letters change shape with their neighbours and
   cannot be split into cells, and Hebrew would read in the wrong order
-- No web renderer yet
+- On the web the component is a plain `<Text>`; the animated board for browsers is a package of its
+  own, [splitflap](https://github.com/enavermate/splitflap)
 
-## 🍎 Also for Swift
+## 🌍 Also for the web and Swift
 
-The same board for native apps: [SplitflapKit](https://github.com/enavermate/SplitflapKit), a Swift
-package for SwiftUI and UIKit on iPhone, iPad and the Mac (Mac Catalyst). Its planner is a line-by-line port of this
-one, checked against the same plans, so a text animates the same way in both.
+The same board, plan for plan: [splitflap](https://github.com/enavermate/splitflap) for browsers — a
+`<split-flap>` element for HTML, Vue, Svelte and Angular, and a React component
+(`npm install @enavermate/splitflap`) — and [SplitflapKit](https://github.com/enavermate/SplitflapKit)
+for SwiftUI and UIKit on iPhone, iPad and the Mac (Mac Catalyst). All three share one planner, checked
+against the same golden plans, so a text animates the same way everywhere.
 
 ## 🤝 Contributing
 

@@ -18,6 +18,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) CGFloat scale;
 /** Tile height, in points: the line height every cell is laid out on. */
 @property (nonatomic, readonly) CGFloat tileHeight;
+/** The width a centred atlas centres its glyphs in: `centreWidth`, or its widest glyph if wider. */
+@property (nonatomic, readonly) CGFloat contentWidth;
 /** Tile width, in points, padding included. */
 @property (nonatomic, readonly) CGFloat tileWidth;
 /** Transparent space left of every glyph so overhangs (italics) are not cut. */

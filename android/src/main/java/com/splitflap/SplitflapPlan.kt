@@ -69,6 +69,12 @@ class SplitflapPlan(
   val totalMs: Double,
   val loop: Boolean,
   val cells: List<SplitflapCellPlan>,
+  /** The cells open on their `from` glyphs as a settled text, whatever was on screen (startingText). */
+  val fresh: Boolean = false,
+  /** Where a word of another width is held: 0 its left edge, ½, 1 its right; -1 when the plan does not say. */
+  val anchor: Double = -1.0,
+  /** A loading word of the app's own: it sends no events. */
+  val silent: Boolean = false,
 ) {
   /**
    * The first `count` cells, the last landing on `glyph`: tail truncation applied to an animation,
@@ -78,7 +84,7 @@ class SplitflapPlan(
     if (count <= 0 || count >= cells.size) return this
     val kept = cells.subList(0, count).toMutableList()
     kept[count - 1] = kept[count - 1].landingOn(glyph)
-    return SplitflapPlan(version, transition, totalMs, loop, kept)
+    return SplitflapPlan(version, transition, totalMs, loop, kept, fresh, anchor, silent)
   }
 
   companion object {
@@ -105,6 +111,9 @@ class SplitflapPlan(
         totalMs = max(0.0, root.optDouble("totalMs", 0.0).orZero()),
         loop = root.opt("loop") == true,
         cells = cells,
+        fresh = root.opt("fresh") == true,
+        anchor = min(1.0, root.optDouble("anchor", -1.0)),
+        silent = root.opt("silent") == true,
       )
     }
 
