@@ -40,6 +40,15 @@ class SplitflapViewManager : SimpleViewManager<SplitflapView>(),
     view.commit()
   }
 
+  override fun updateProperties(viewToUpdate: SplitflapView, props: ReactStylesDiffMap) {
+    SplitflapBorders.update(viewToUpdate, props)
+    super.updateProperties(viewToUpdate, props)
+  }
+
+  override fun setPadding(view: SplitflapView, left: Int, top: Int, right: Int, bottom: Int) {
+    view.setInsets(left, top)
+  }
+
   @ReactProp(name = "text")
   override fun setText(view: SplitflapView, value: String?) {
     view.text = value ?: ""

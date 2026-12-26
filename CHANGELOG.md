@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.7.0](https://github.com/enavermate/react-native-splitflap/compare/v0.6.0...v0.7.0) — 2026-12-26
+
+### Added
+
+- `textTransform` in `style`: the board draws its letters in that case, by the rules a `<Text>` follows
+  on each platform, and so does `SplitflapText`. The starting text and the loading words follow it too.
+  Events and screen readers keep the text you gave. A `textTransform` that a board already had in its
+  `style` did nothing before and now works
+
+### Fixed
+
+- iOS: loading words go on after the app was in the background or its screen was covered by another;
+  they used to stand still
+- `padding` and `borderWidth` in `style` move the letters in, as they do in a `<Text>`
+- Android: the borders and rounded corners of `style` are drawn; only their room was left
+- iOS: a system colour (`PlatformColor`, `DynamicColorIOS`) follows a switch to the dark appearance
+- Loading words go on when the font or the colour changes while they play
+- A new font, colour or width no longer reports a transition; a turn it cuts short reports its end
+- iOS: setting up the turn of a long line takes time by its length, no longer by the square of it,
+  and letters hundreds of points tall never need an image larger than a layer can show
+- An unknown `transition` or `staggerOrder` from plain JavaScript falls back to the default instead of
+  throwing
+
 ## [0.6.0](https://github.com/enavermate/react-native-splitflap/compare/v0.5.3...v0.6.0) — 2026-12-25
 
 ### Added

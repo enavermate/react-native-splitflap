@@ -2,6 +2,8 @@
 
 static const NSUInteger kSplitflapAtlasBudgetBytes = 8 * 1024 * 1024;
 static const CGFloat kSplitflapAtlasMaxRowWidth = 2048;
+// The largest side of a texture.
+static const CGFloat kSplitflapAtlasMaxPixels = 16384;
 
 @interface SplitflapGlyphAtlas ()
 @property (nonatomic, readonly) NSString *cacheKey;
@@ -119,7 +121,6 @@ static NSString *SplitflapColorKey(UIColor *color)
     return nil;
   }
   _cacheKey = key;
-  _scale = scale;
   _glyphs = [glyphs copy];
   _padding = ceil(font.pointSize * 0.25);
   _tileHeight = lineHeight > 0 ? lineHeight : ceil(font.lineHeight);
@@ -147,6 +148,10 @@ static NSString *SplitflapColorKey(UIColor *color)
   NSUInteger perRow = MAX(1, (NSUInteger)floor(kSplitflapAtlasMaxRowWidth / _tileWidth));
   NSUInteger rows = (ordered.count + perRow - 1) / perRow;
   CGSize imageSize = CGSizeMake(_tileWidth * MIN(perRow, ordered.count), _tileHeight * rows);
+
+  // Letters hundreds of points tall are drawn coarser rather than in an image no layer can show.
+  scale = MIN(scale, kSplitflapAtlasMaxPixels / MAX(imageSize.width, imageSize.height));
+  _scale = scale;
 
   // RN centers a glyph inside a lineHeight taller than the font (RCTApplyBaselineOffset).
   CGFloat topOffset = _tileHeight > font.lineHeight ? (_tileHeight - font.lineHeight) / 2 : 0;

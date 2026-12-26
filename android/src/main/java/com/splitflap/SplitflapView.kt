@@ -105,6 +105,10 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
   private var inFlightText: String? = null
   /** The last plan is a loading word of the app's own: it sends no events. */
   private var silent = false
+  /** Loading words start over in a new font or room: nothing began or ended for the app. */
+  private var restarting = false
+  /** The random loading words that play now, if any. */
+  private var loadingPlan: SplitflapPlan? = null
   private var frameNanos = 0L
   private var frameScheduled = false
 
@@ -140,6 +144,9 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
     playback = null
     inFlightText = null
     silent = false
+    loadingPlan = null
+    pendingMove = null
+    lastLeft = Float.NaN
     modelWidths = FloatArray(0)
     styleTransition = "roll"
     cellWidths = FloatArray(0)
@@ -159,12 +166,15 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
       val decoded = SplitflapPlan.decode(plan)
       if (decoded != null) styleTransition = decoded.transition
       if (decoded == null || decoded.version > 1 || !decoded.loop && decoded.cells.size < textGlyphs.size) {
+        interruptIfInFlight()
         showTextInstantly()
+        finishInstantly(text)
       } else {
         playPlan(decoded)
       }
+      loadingPlan = decoded?.takeIf { it.loop }
     } else if (fontDirty || stateDirty) {
-      showTextInstantly()
+      landTextInstantly()
     }
     fontDirty = false
     planDirty = false
@@ -393,14 +403,28 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
 
   /** The final text with no motion: an unreadable plan, Reduce Motion, or a font change. */
   private fun showTextInstantly() {
-    interruptIfInFlight()
     stopFrames()
     playback = null
     val settled = settledGlyphs()
     val edges = settledEdges(settled)
     modelWidths = FloatArray(settled.size) { edges[it + 1] - edges[it] }
     invalidate()
-    finishInstantly(text)
+  }
+
+  /** A new font, colour or room for what is there: no change of text, so nothing to report but its end. */
+  private fun landTextInstantly() {
+    val loading = loadingPlan
+    if (loading != null) {
+      // Loading words are motion, not text: they start over.
+      restarting = true
+      playPlan(loading)
+      restarting = false
+      return
+    }
+    val landed = inFlightText != null
+    inFlightText = null
+    showTextInstantly()
+    if (landed) finishInstantly(text)
   }
 
   /** The width of the glyph a cell opens on: the starting text, as if it had been settled. */
@@ -559,12 +583,12 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
   }
 
   private fun emitTransitionStart(text: String) {
-    if (silent) return
+    if (silent || restarting) return
     dispatch(TransitionStartEvent(UIManagerHelper.getSurfaceId(this), id, text))
   }
 
   private fun emitTransitionEnd(text: String, interrupted: Boolean) {
-    if (silent) return
+    if (silent || restarting) return
     if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "event text=$text interrupted=$interrupted")
     dispatch(TransitionEndEvent(UIManagerHelper.getSurfaceId(this), id, text, interrupted))
   }
@@ -585,6 +609,16 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
 
   /** A frame move: the left edge shifted by `shift` as the width changed, the parent anchoring at `anchor`. */
   class FrameMove(val shift: Float, val anchor: Float, val atMillis: Long)
+
+  private var boardLeft = 0f
+  private var boardTop = 0f
+
+  /** Where the text begins inside the view: its padding and border. */
+  fun setInsets(left: Int, top: Int) {
+    boardLeft = left.toFloat()
+    boardTop = top.toFloat()
+    invalidate()
+  }
 
   private var lastLeft = Float.NaN
   private var lastWidth = 0f
@@ -630,7 +664,11 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
     // can be wider than the new frame for a moment. React Native's views do not clip their
     // children; each cell still clips its own glyphs.
     val current = playback
+    // React Native keeps a view's padding to itself; the shadow node leaves room for it.
+    canvas.save()
+    canvas.translate(boardLeft, boardTop)
     if (current == null) drawSettled(canvas) else drawPlayback(canvas, current, current.time(frameNanos))
+    canvas.restore()
   }
 
   private fun drawSettled(canvas: Canvas) {

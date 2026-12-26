@@ -281,6 +281,17 @@ static CGRect SplitflapBottomHalf(CGRect rect)
 }
 @end
 
+/**
+ * A loop outlives the app's stay in the background and its view's stay out of the window (a screen
+ * covered by another): Core Animation counts both as its completion and would leave the board
+ * standing still.
+ */
+static void SplitflapSetLoop(CAAnimation *animation, BOOL loop)
+{
+  animation.repeatCount = loop ? HUGE_VALF : 0;
+  animation.removedOnCompletion = !loop;
+}
+
 /** Keyframes for one glyph layer over one plan window, in normalized time. */
 struct SplitflapLayerTrack {
   NSMutableArray<NSNumber *> *keyTimesY = [NSMutableArray new];
@@ -348,7 +359,7 @@ struct SplitflapTrack {
     animation.duration = window / 1000;
     animation.beginTime = beginTime;
     animation.fillMode = kCAFillModeBackwards;
-    animation.repeatCount = loop ? HUGE_VALF : 0;
+    SplitflapSetLoop(animation, loop);
     [layer addAnimation:animation forKey:[@"splitflap." stringByAppendingString:keyPath]];
   }
 };
@@ -371,6 +382,8 @@ struct SplitflapPresented {
 @implementation SplitflapView {
   SplitflapViewShadowNode::ConcreteState::Shared _nodeState;
   NSMutableArray<SplitflapCell *> *_cells;
+  /** Holds the cells, inside the view's padding. */
+  CALayer *_board;
   UIFont *_font;
   UIColor *_color;
   CGFloat _letterSpacing;
@@ -391,6 +404,10 @@ struct SplitflapPresented {
   SplitflapRenderer _inFlightRenderer;
   /** The last plan is a loading word of the app's own: it sends no events. */
   BOOL _silent;
+  /** Loading words start over in a new font or room: nothing began or ended for the app. */
+  BOOL _restarting;
+  /** The random loading words that play now, if any. */
+  SplitflapPlan *_loadingPlan;
   /** Transition of the last plan read; the settled look of `flip` (tiles) outlives its plan. */
   NSString *_styleTransition;
   NSArray<NSString *> *_textGlyphs;
@@ -409,6 +426,14 @@ struct SplitflapPresented {
     _cells = [NSMutableArray new];
     _styleTransition = @"roll";
     self.layer.actions = SplitflapNoActions();
+    _board = [CALayer layer];
+    _board.anchorPoint = CGPointZero;
+    _board.actions = SplitflapNoActions();
+    [self.layer addSublayer:_board];
+    if (@available(iOS 17.0, *)) {
+      [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
+                         withAction:@selector(appearanceChanged)];
+    }
     // A leaving word can be wider than the new frame for a moment, and a word in flight is drawn
     // where the old one stood, not where the frame has already moved: both spill past the frame
     // until the cells settle into it. Each cell still clips its own glyphs.
@@ -450,6 +475,7 @@ struct SplitflapPresented {
            oldLayoutMetrics:(const LayoutMetrics &)oldLayoutMetrics
 {
   [super updateLayoutMetrics:layoutMetrics oldLayoutMetrics:oldLayoutMetrics];
+  _board.position = CGPointMake(layoutMetrics.contentInsets.left, layoutMetrics.contentInsets.top);
   // A new text resizes the frame at once, and a parent that centres it (or aligns it to the end)
   // moves its left edge with it: drawn from the new edge, the old word would hop sideways before a
   // single cell turned. The anchor is read off the move itself, so any alignment is kept.
@@ -483,13 +509,16 @@ struct SplitflapPresented {
     if (plan != nil) {
       _styleTransition = plan.transition;
     }
+    _loadingPlan = plan.loop ? plan : nil;
     if (plan == nil || plan.version > 1 || (!plan.loop && plan.cells.count < _textGlyphs.count)) {
+      [self interruptIfInFlight];
       [self showTextInstantly:text];
+      [self finishInstantly:text];
     } else {
       [self playPlan:plan text:text];
     }
   } else if (_fontDirty || _stateDirty) {
-    [self showTextInstantly:text];
+    [self landTextInstantly:text];
   }
   _fontDirty = NO;
   _planDirty = NO;
@@ -504,6 +533,7 @@ struct SplitflapPresented {
   _inFlight = NO;
   _inFlightText = nil;
   _silent = NO;
+  _loadingPlan = nil;
   for (SplitflapCell *cell in _cells) {
     [cell removeAllAnimations];
     [cell.container removeFromSuperlayer];
@@ -540,7 +570,9 @@ struct SplitflapPresented {
   fontProperties.variant = SplitflapFontVariant(props.fontVariant);
   fontProperties.sizeMultiplier = 1;
   _font = RCTFontWithFontProperties(fontProperties);
-  _color = RCTUIColorFromSharedColor(props.color) ?: [UIColor blackColor];
+  // A colour of the system (PlatformColor) is another one in the dark, and the atlas holds pixels.
+  _color = [(RCTUIColorFromSharedColor(props.color) ?: [UIColor blackColor])
+      resolvedColorWithTraitCollection:self.traitCollection];
   _letterSpacing = std::isnan(props.letterSpacing) ? 0 : props.letterSpacing;
   const CGFloat stateLineHeight = _nodeState ? _nodeState->getData().lineHeight : 0;
   _lineHeight = stateLineHeight > 0 ? stateLineHeight : ceil(_font.lineHeight);
@@ -718,7 +750,7 @@ struct SplitflapPresented {
   cell.glyphC.hidden = YES;
   cell.glyphD.hidden = YES;
 
-  [self.layer addSublayer:cell.container];
+  [_board addSublayer:cell.container];
   return cell;
 }
 
@@ -814,7 +846,7 @@ struct SplitflapPresented {
 
 - (void)emitTransitionStart:(NSString *)text
 {
-  if (!_eventEmitter || _silent) {
+  if (!_eventEmitter || _silent || _restarting) {
     return;
   }
   std::static_pointer_cast<const SplitflapViewEventEmitter>(_eventEmitter)
@@ -823,7 +855,7 @@ struct SplitflapPresented {
 
 - (void)emitTransitionEnd:(NSString *)text interrupted:(BOOL)interrupted
 {
-  if (!_eventEmitter || _silent) {
+  if (!_eventEmitter || _silent || _restarting) {
     return;
   }
   std::static_pointer_cast<const SplitflapViewEventEmitter>(_eventEmitter)
@@ -869,10 +901,51 @@ struct SplitflapPresented {
   [self emitTransitionEnd:text interrupted:YES];
 }
 
+/** A new font, colour or room for what is there: no change of text, so nothing to report but its end. */
+- (void)landTextInstantly:(NSString *)text
+{
+  if (_loadingPlan != nil) {
+    // Loading words are motion, not text: they start over.
+    _restarting = YES;
+    [self playPlan:_loadingPlan text:text];
+    _restarting = NO;
+    return;
+  }
+  const BOOL landed = _inFlight;
+  _inFlight = NO;
+  _inFlightText = nil;
+  _generation++;
+  [self showTextInstantly:text];
+  if (landed) {
+    [self finishInstantly:text];
+  }
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection
+{
+  [super traitCollectionDidChange:previousTraitCollection];
+  if (@available(iOS 17.0, *)) {
+    return;
+  }
+  [self appearanceChanged];
+}
+
+- (void)appearanceChanged
+{
+  // Nothing was mounted yet, or the view waits to be used again.
+  if (_font == nil) {
+    return;
+  }
+  UIColor *before = _color;
+  [self resolveFont];
+  if (![before isEqual:_color] || SplitflapRendererFor(_styleTransition) == SplitflapRendererFlip) {
+    [self landTextInstantly:@(std::static_pointer_cast<const SplitflapViewProps>(_props)->text.c_str())];
+  }
+}
+
 /** The final text with no motion: an unreadable plan, Reduce Motion, or a font change. */
 - (void)showTextInstantly:(NSString *)text
 {
-  [self interruptIfInFlight];
   NSArray<NSString *> *glyphs = [self cellsOfText:text];
   const NSInteger visible = [self visibleGlyphCount];
   if (visible >= 0) {
@@ -902,7 +975,6 @@ struct SplitflapPresented {
     x += width;
   }
   [CATransaction commit];
-  [self finishInstantly:text];
 }
 
 #pragma mark - Drum
@@ -982,7 +1054,7 @@ struct SplitflapPresented {
   y.duration = window / 1000;
   y.beginTime = beginTime;
   y.fillMode = kCAFillModeBackwards;
-  y.repeatCount = loop ? HUGE_VALF : 0;
+  SplitflapSetLoop(y, loop);
   [layer addAnimation:y forKey:@"splitflap.y"];
 
   if (track.valuesRect.count > 1) {
@@ -993,7 +1065,7 @@ struct SplitflapPresented {
     rect.duration = window / 1000;
     rect.beginTime = beginTime;
     rect.fillMode = kCAFillModeBackwards;
-    rect.repeatCount = loop ? HUGE_VALF : 0;
+    SplitflapSetLoop(rect, loop);
     [layer addAnimation:rect forKey:@"splitflap.rect"];
   }
 
@@ -1393,7 +1465,7 @@ struct SplitflapPresented {
     return startWidths[i] + (targetWidths[i] - startWidths[i]) * p;
   };
 
-  if (window > 0) {
+  if (window > 0 && !plan.loop) {
     const NSUInteger generation = _generation;
     __weak SplitflapView *weakSelf = self;
     [CATransaction setCompletionBlock:^{
@@ -1414,7 +1486,6 @@ struct SplitflapPresented {
   const CFTimeInterval beginTime = CACurrentMediaTime();
   const NSUInteger sampleCount =
       MIN(kSplitflapMaxSamples, (NSUInteger)MAX(2.0, ceil(window / 1000 * kSplitflapSampleHz) + 1));
-  BOOL anyWidthChanges = NO;
   CGFloat finalX = 0;
   // Where the word's left edge is drawn at `t`, against the new frame: where the old word stood,
   // moving to 0 as the content takes the new width, around the parent's anchor (_frameAnchor).
@@ -1434,9 +1505,18 @@ struct SplitflapPresented {
   const CGFloat shift = held
       ? anchor * (std::accumulate(targetWidths.begin(), targetWidths.end(), CGFloat(0)) - startContent)
       : _frameShift;
-  auto offsetAt = [&](double t) -> CGFloat {
-    return carried ? shift - anchor * (contentAt(t) - startContent) : 0;
-  };
+  NSMutableArray<NSNumber *> *keyTimes = [NSMutableArray arrayWithCapacity:sampleCount];
+  for (NSUInteger q = 0; q < sampleCount; q++) {
+    [keyTimes addObject:@((double)q / (sampleCount - 1))];
+  }
+  // The left edge of the next cell at every sample, once anything before it moves. Added up cell by
+  // cell: summed anew for each of them, a line of hundreds of letters held the main thread.
+  std::vector<CGFloat> edges;
+  if (carried) {
+    for (NSUInteger q = 0; q < sampleCount; q++) {
+      edges.push_back(shift - anchor * (contentAt(window * q / (sampleCount - 1)) - startContent));
+    }
+  }
   SplitflapPresented nothingPresented;
 
   for (NSUInteger i = 0; i < count; i++) {
@@ -1448,44 +1528,37 @@ struct SplitflapPresented {
     cell.overhang =
         plan.loop ? 0 : [self overhangOfGlyph:cellPlan.path[cellPlan.land] width:targetWidths[i]];
     const BOOL widthChanges = plan.loop || startWidths[i] != targetWidths[i];
-    if (window > 0 && (widthChanges || anyWidthChanges || carried)) {
-      NSMutableArray<NSNumber *> *keyTimes = [NSMutableArray arrayWithCapacity:sampleCount];
+    if (window > 0 && (widthChanges || !edges.empty())) {
+      const BOOL moves = !edges.empty();
+      if (!moves) {
+        edges.assign(sampleCount, finalX);
+      }
       NSMutableArray<NSValue *> *bounds = [NSMutableArray arrayWithCapacity:sampleCount];
       NSMutableArray<NSNumber *> *xs = [NSMutableArray arrayWithCapacity:sampleCount];
       for (NSUInteger q = 0; q < sampleCount; q++) {
-        const double t = window * q / (sampleCount - 1);
-        CGFloat x = offsetAt(t);
-        for (NSUInteger j = 0; j < i; j++) {
-          x += widthAt(j, t);
-        }
-        [keyTimes addObject:@((double)q / (sampleCount - 1))];
-        [bounds addObject:[NSValue valueWithCGRect:[self cellBoundsWithWidth:widthAt(i, t) + cell.overhang height:height]]];
-        [xs addObject:@(x)];
+        const CGFloat width = widthAt(i, window * q / (sampleCount - 1));
+        [bounds addObject:[NSValue valueWithCGRect:[self cellBoundsWithWidth:width + cell.overhang height:height]]];
+        [xs addObject:@(edges[q])];
+        edges[q] += width;
       }
+      auto animate = [&](NSString *keyPath, NSArray *values, NSString *key) {
+        CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:keyPath];
+        animation.keyTimes = keyTimes;
+        animation.values = values;
+        animation.calculationMode = kCAAnimationLinear;
+        animation.duration = window / 1000;
+        animation.beginTime = beginTime;
+        animation.fillMode = kCAFillModeBackwards;
+        SplitflapSetLoop(animation, plan.loop);
+        [cell.container addAnimation:animation forKey:key];
+      };
       if (widthChanges) {
-        CAKeyframeAnimation *boundsAnimation = [CAKeyframeAnimation animationWithKeyPath:@"bounds"];
-        boundsAnimation.keyTimes = keyTimes;
-        boundsAnimation.values = bounds;
-        boundsAnimation.calculationMode = kCAAnimationLinear;
-        boundsAnimation.duration = window / 1000;
-        boundsAnimation.beginTime = beginTime;
-        boundsAnimation.fillMode = kCAFillModeBackwards;
-        boundsAnimation.repeatCount = plan.loop ? HUGE_VALF : 0;
-        [cell.container addAnimation:boundsAnimation forKey:@"splitflap.bounds"];
+        animate(@"bounds", bounds, @"splitflap.bounds");
       }
-      if (anyWidthChanges || carried) {
-        CAKeyframeAnimation *xAnimation = [CAKeyframeAnimation animationWithKeyPath:@"position.x"];
-        xAnimation.keyTimes = keyTimes;
-        xAnimation.values = xs;
-        xAnimation.calculationMode = kCAAnimationLinear;
-        xAnimation.duration = window / 1000;
-        xAnimation.beginTime = beginTime;
-        xAnimation.fillMode = kCAFillModeBackwards;
-        xAnimation.repeatCount = plan.loop ? HUGE_VALF : 0;
-        [cell.container addAnimation:xAnimation forKey:@"splitflap.x"];
+      if (moves) {
+        animate(@"position.x", xs, @"splitflap.x");
       }
     }
-    anyWidthChanges = anyWidthChanges || widthChanges;
     cell.width = targetWidths[i];
     cell.container.bounds = [self cellBoundsWithWidth:targetWidths[i] + cell.overhang height:height];
     cell.container.position = CGPointMake(finalX, 0);

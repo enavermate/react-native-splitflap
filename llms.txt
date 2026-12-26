@@ -39,7 +39,7 @@ import { Splitflap } from '@enavermate/react-native-splitflap';
 - `allowFontScaling?: boolean`, `maxFontSizeMultiplier?: number` — as on `<Text>`
 - `seed?: number` — makes random choices reproducible, default 1
 - `onTransitionStart?: ({ text }) => void`, `onTransitionEnd?: ({ text, interrupted }) => void`
-- `style?: TextStyle` — font family, size, weight, colour, letter spacing, line height as on `<Text>`; digits are tabular by default
+- `style?: TextStyle` — font family, size, weight, colour, letter spacing, line height, `textTransform` as on `<Text>` (events keep the text as given); digits are tabular by default
 - Every `View` prop passes through; `accessibilityLabel` defaults to `text`
 
 **`SplitflapText`.** A plain `<Text>` with a board over it only while it changes, for screens with many words: `<SplitflapText text={word} duration={450} maxTotalStagger={150} />`. Same settings as `Splitflap` except `cellWidth`, loading, `contentKey`, `animateOnMount` and `startingText`. It wraps like any text; a new text that takes several lines changes at once, without a turn.
