@@ -403,6 +403,13 @@ Size SplitflapViewShadowNode::measureContent(
   return layoutConstraints.clamp(Size{width, measured.lineHeight});
 }
 
+// Where the letters stand, for `alignItems: 'baseline'`; without it Yoga takes the bottom edge.
+Float SplitflapViewShadowNode::baseline(const LayoutContext& layoutContext, Size /*size*/) const {
+  // Yoga counts from the border box, and the letters start inside the border and the padding.
+  return measureGlyphs(layoutContext).ascent + YGNodeLayoutGetBorder(&yogaNode_, YGEdgeTop) +
+      YGNodeLayoutGetPadding(&yogaNode_, YGEdgeTop);
+}
+
 Float SplitflapViewShadowNode::measureGlyph(const std::string& glyph, const LayoutContext& layoutContext) const {
   if (textLayoutManager_ == nullptr) {
     return 0;

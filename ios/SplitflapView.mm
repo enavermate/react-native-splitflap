@@ -1398,7 +1398,9 @@ struct SplitflapPresented {
   UIColor *surface = flip ? [self surfaceColor] : nil;
 
   double window = [self reduceMotion] ? 0 : plan.totalMs;
-  if (window > 0) {
+  // A loop is as long as the planner counts it: with the width's extra time it would stand still at
+  // every seam, and the text would land from a word that is not on screen.
+  if (window > 0 && !plan.loop) {
     for (SplitflapCellPlan *cellPlan in plan.cells) {
       window = MAX(window, cellPlan.delayMs + cellPlan.durationMs * kSplitflapWidthWindow);
     }

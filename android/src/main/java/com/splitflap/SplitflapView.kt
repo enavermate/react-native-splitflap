@@ -454,7 +454,9 @@ class SplitflapView(context: Context) : View(context), Choreographer.FrameCallba
     val count = plan.cells.size
 
     var window = if (reduceMotionEnabled()) 0.0 else plan.totalMs
-    if (window > 0) {
+    // A loop is as long as the planner counts it: with the width's extra time it would stand still at
+    // every seam, and the text would land from a word that is not on screen.
+    if (window > 0 && !plan.loop) {
       for (cell in plan.cells) window = max(window, cell.delayMs + cell.durationMs * WIDTH_WINDOW)
     }
     val targetWidths = FloatArray(count) { i ->
